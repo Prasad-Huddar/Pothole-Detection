@@ -42,14 +42,25 @@ export const detectionApi = {
 };
 
 export const videoApi = {
-  analyzeVideo: (file: File, confidence: number = 0.20, slowMotion: boolean = true) => {
+  analyzeVideo: (
+    file: File,
+    confidence: number = 0.20,
+    slowMotion: boolean = true,
+    onUploadProgress?: (pct: number, loadedMb: number, totalMb: number) => void,
+  ) => {
     const form = new FormData();
     form.append('file', file);
     form.append('confidence', String(confidence));
     form.append('slow_motion', slowMotion ? 'true' : 'false');
     return api.post('/detect/video', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 600000,
+      timeout: 300000,
+      onUploadProgress: (evt) => {
+        if (onUploadProgress && evt.total) {
+          const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+          onUploadProgress(pct, evt.loaded / (1024 * 1024), evt.total / (1024 * 1024));
+        }
+      },
     });
   },
   getStatus: (jobId: string) => api.get(`/detect/video/${jobId}/status`),

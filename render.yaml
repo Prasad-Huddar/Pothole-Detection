@@ -10,8 +10,12 @@ services:
       - key: LOW_MEMORY_MODE
         value: "true"
       - key: TORCH_THREADS
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MALLOC_ARENA_MAX
         value: "2"
       - key: MAX_VIDEO_FRAMES
-        value: "450"
+        value: "240"
       - key: YOLO_CONFIG_DIR
         value: "/tmp/ultralytics"

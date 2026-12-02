@@ -87,7 +87,11 @@ medium_vision_model = None
 try:
     import torch
     if LOW_MEMORY_MODE:
-        torch.set_num_threads(int(os.getenv("TORCH_THREADS", "2")))
+        torch.set_num_threads(int(os.getenv("TORCH_THREADS", "1")))
+        try:
+            cv2.setNumThreads(1)
+        except Exception:
+            pass
 
     from ultralytics import YOLO
     if MODEL_WEIGHTS_PATH.exists():
@@ -829,9 +833,13 @@ async def detect_image(
     analysis_id = str(uuid.uuid4())[:8].upper()
     save_path = UPLOADS_DIR / f"{analysis_id}_{file.filename}"
 
+    # Stream upload to disk in 1 MB chunks to minimize memory footprint
     async with aiofiles.open(save_path, "wb") as f:
-        content = await file.read()
-        await f.write(content)
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            await f.write(chunk)
 
     output_filename = f"annotated_{analysis_id}.jpg"
     output_path = OUTPUTS_DIR / output_filename
@@ -1110,16 +1118,19 @@ def _run_video_analysis_job(
         orig_w, orig_h = 640, 480
 
     # Downscale oversized HD/4K frames in Low-Memory cloud mode to avoid OOM & speed up CPU inference
-    if LOW_MEMORY_MODE and max(orig_w, orig_h) > 854:
-        scale_ratio = 854.0 / float(max(orig_w, orig_h))
+    if LOW_MEMORY_MODE and max(orig_w, orig_h) > 640:
+        scale_ratio = 640.0 / float(max(orig_w, orig_h))
         width = max(2, (int(orig_w * scale_ratio) // 2) * 2)
         height = max(2, (int(orig_h * scale_ratio) // 2) * 2)
     else:
         width = orig_w if orig_w % 2 == 0 else orig_w - 1
         height = orig_h if orig_h % 2 == 0 else orig_h - 1
 
-    # Stride every 2nd frame for longer videos on 0.1-vCPU cloud instances to finish rapidly
-    frame_stride = 2 if (LOW_MEMORY_MODE and total_frames > 160) else 1
+    # Smart frame stride on 0.1-vCPU cloud instances so full video finishes rapidly
+    if LOW_MEMORY_MODE:
+        frame_stride = 3 if total_frames > 220 else (2 if total_frames > 90 else 1)
+    else:
+        frame_stride = 1
     effective_in_fps = in_fps / float(frame_stride)
     out_fps = max(8.0, round(effective_in_fps * 0.5, 2)) if is_slow_motion else round(effective_in_fps, 2)
 
@@ -1132,7 +1143,7 @@ def _run_video_analysis_job(
     track_model = ai_vision_model if ai_vision_model is not None else (medium_vision_model or secondary_vision_model)
     custom_tracker_yaml = BASE_DIR / "pothole_bytetrack.yaml"
     tracker_config = str(custom_tracker_yaml) if custom_tracker_yaml.exists() else "bytetrack.yaml"
-    infer_imgsz = 512 if LOW_MEMORY_MODE else 768
+    infer_imgsz = 416 if LOW_MEMORY_MODE else 768
 
     tracked_potholes: Dict[int, Dict[str, Any]] = {}
     active_recent_tracks: Dict[int, List[float]] = {}
@@ -1332,8 +1343,11 @@ def _run_video_analysis_job(
             current_frame=frame_number,
             stage=f"Tracking potholes — frame {frame_number}/{expected_processed} ({tot_unique} tracked)",
         )
-        if LOW_MEMORY_MODE and frame_number % 50 == 0:
-            gc.collect()
+        if LOW_MEMORY_MODE:
+            if frame_number % 4 == 0:
+                time.sleep(0.015)  # Yield GIL so uvicorn answers /health and /status polls promptly
+            if frame_number % 40 == 0:
+                gc.collect()
 
     cap.release()
     writer.release()
@@ -1359,8 +1373,11 @@ def _run_video_analysis_job(
             "-preset", ff_preset,
             "-crf", "24",
             "-movflags", "+faststart",
-            str(final_output_path)
         ]
+        if LOW_MEMORY_MODE:
+            # Restrict x264 encoder thread/lookahead buffers so memory stays <30 MB on 512 MB containers
+            cmd.extend(["-threads", "1", "-x264-params", "rc-lookahead=10:ref=1:bframes=0"])
+        cmd.append(str(final_output_path))
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if res.returncode == 0 and final_output_path.exists() and final_output_path.stat().st_size > 0:
             if raw_output_path.exists():
@@ -1555,9 +1572,13 @@ async def detect_video(
     job_id = str(uuid.uuid4())[:8].upper()
     save_path = UPLOADS_DIR / f"{job_id}_{file.filename}"
 
+    # Stream upload to disk in 1 MB chunks to minimize memory footprint
     async with aiofiles.open(save_path, "wb") as f:
-        content = await file.read()
-        await f.write(content)
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            await f.write(chunk)
 
     VIDEO_JOBS[job_id] = {
         "job_id": job_id,

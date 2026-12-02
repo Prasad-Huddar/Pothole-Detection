@@ -173,7 +173,20 @@ export const VideoAnalysis: React.FC = () => {
     };
 
     try {
-      const response = await videoApi.analyzeVideo(file, confidence, slowMotion);
+      const response = await videoApi.analyzeVideo(
+        file,
+        confidence,
+        slowMotion,
+        (pct, loadedMb, totalMb) => {
+          const mappedPct = Math.max(4, Math.round(pct * 0.12));
+          setProgress(mappedPct);
+          if (pct < 100) {
+            setCurrentStage(`Uploading video (${pct}% — ${loadedMb.toFixed(1)} / ${totalMb.toFixed(1)} MB)...`);
+          } else {
+            setCurrentStage('Upload complete — waking AI server & queuing ByteTrack...');
+          }
+        },
+      );
       const initData = response.data;
 
       if (initData.status === 'completed') {
