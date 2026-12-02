@@ -2,8 +2,21 @@
 
 export type Severity = 'Low' | 'Medium' | 'High';
 export type Priority = 'High Priority' | 'Medium Priority' | 'Low Priority';
+export type RoadCondition = 'Good' | 'Moderate' | 'Bad';
+export type SizeCategory = 'Small' | 'Medium' | 'Large';
 export type ReviewStatus = 'Pending Review' | 'Under Review' | 'Reviewed' | 'Scheduled' | 'In Progress' | 'Completed' | 'Repaired';
 export type ProcessingStatus = 'idle' | 'queued' | 'processing' | 'completed' | 'failed';
+
+export interface RoadConditionReport {
+  condition: RoadCondition;
+  conditionLabel: string;
+  pciScore: number;
+  damageCoveragePct: number;
+  smallPotholes: number;
+  mediumPotholes: number;
+  largePotholes: number;
+  summary: string;
+}
 
 export interface Detection {
   id: string;
@@ -17,6 +30,8 @@ export interface Detection {
   status: ReviewStatus;
   bbox?: [number, number, number, number]; // x1, y1, x2, y2
   area?: number;
+  areaPct?: number;
+  sizeCategory?: SizeCategory;
   frameNumber?: number;
 }
 
@@ -58,8 +73,13 @@ export interface RoadSource {
   highSeverity: number;
   mediumSeverity: number;
   lowSeverity: number;
+  smallPotholes?: number;
   riskScore: number;
   riskLevel: 'Low' | 'Medium' | 'High';
+  roadCondition?: RoadCondition;
+  pciScore?: number;
+  damageCoveragePct?: number;
+  roadLabel?: string;
   lastAnalyzed: string;
   location?: { lat: number; lng: number };
 }
@@ -103,9 +123,12 @@ export interface DashboardStats {
   highSeverity: number;
   mediumSeverity: number;
   lowSeverity: number;
+  smallPotholes?: number;
   roadsRequiringAttention: number;
   videosAnalyzed: number;
   imagesAnalyzed: number;
+  overallRoadCondition?: RoadCondition;
+  avgPciScore?: number;
   isDemo: boolean;
 }
 

@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ROADVISION AI - Complete System Requirements & Design Deliverables (Image & Video)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'base',
+      themeVariables: {
+        primaryColor: '#ffffff',
+        primaryTextColor: '#0f172a',
+        primaryBorderColor: '#2563eb',
+        lineColor: '#334155',
+        secondaryColor: '#f8fafc',
+        tertiaryColor: '#ffffff'
+      }
+    });
+  </script>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-alt: #f8fafc;
+      --card-bg: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --primary: #2563eb;
+      --primary-light: #eff6ff;
+      --success: #059669;
+      --success-light: #ecfdf5;
+      --warning: #d97706;
+      --warning-light: #fffbeb;
+      --danger: #e11d48;
+      --danger-light: #fff1f2;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-alt);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 40px 20px;
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 48px;
+      box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05);
+    }
+
+    header {
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 28px;
+      margin-bottom: 32px;
+    }
+
+    .badge-pill {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--primary-light);
+      color: var(--primary);
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      font-size: 2.2rem;
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .subtitle {
+      font-size: 1.1rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .doc-banner {
+      background: var(--primary-light);
+      border: 1px solid #bfdbfe;
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin-bottom: 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    h2 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--text);
+      margin: 36px 0 16px 0;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h3 {
+      font-size: 1.15rem;
+      font-weight: 600;
+      color: var(--text);
+      margin: 22px 0 10px 0;
+    }
+
+    p { margin-bottom: 14px; color: #334155; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 18px 0 24px 0;
+      font-size: 0.9rem;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      background: #f1f5f9;
+      color: #1e293b;
+      font-weight: 700;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background-color: #f8fafc; }
+
+    .formula-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--primary);
+      border-radius: 8px;
+      padding: 16px 20px;
+      margin: 16px 0;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.9rem;
+      color: #1e293b;
+      line-height: 1.7;
+    }
+
+    pre {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      overflow-x: auto;
+      font-size: 0.825rem;
+      margin: 16px 0;
+      color: #1e293b;
+      font-family: 'JetBrains Mono', monospace;
+      line-height: 1.5;
+    }
+
+    .diagram-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      margin: 20px 0;
+      background: #ffffff;
+    }
+
+    ul, ol {
+      margin-left: 22px;
+      margin-bottom: 14px;
+      color: #334155;
+    }
+    li { margin-bottom: 5px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin: 16px 0;
+    }
+
+    .pipeline-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .pipeline-card h4 {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--primary);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin: 18px 0;
+    }
+
+    .metric-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      text-align: center;
+    }
+    .metric-val {
+      font-size: 1.85rem;
+      font-weight: 800;
+      color: var(--primary);
+      line-height: 1;
+      margin-bottom: 4px;
+    }
+    .metric-label {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .footer {
+      border-top: 1px solid var(--border);
+      margin-top: 40px;
+      padding-top: 20px;
+      text-align: center;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 768px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .container { padding: 24px; }
+    }
+
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .container { border: none; box-shadow: none; padding: 10px; }
+      .doc-banner { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <header>
+    <div class="badge-pill">Complete System Specification • Light Mode</div>
+    <h1>ROADVISION AI: System Design & Engineering Deliverables</h1>
+    <div class="subtitle">Complete Technical Architecture for Both Image Analysis and Video Analysis Pipelines</div>
+  </header>
+
+  <div class="doc-banner">
+    <div>
+      <strong>📄 Microsoft Word Document Available:</strong> Complete, submission-ready Word document generated at:
+    </div>
+    <div style="font-family: monospace; font-size: 0.85rem; background: #ffffff; padding: 6px 12px; border-radius: 6px; border: 1px solid #bfdbfe;">
+      d:\Pothole\ROADVISION_AI_SYSTEM_REQUIREMENTS_AND_DELIVERABLES.docx
+    </div>
+  </div>
+
+  <h2>1. Complete Deliverables Matrix (Image & Video Scope)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 8%;">SL No.</th>
+        <th style="width: 42%;">Expectations</th>
+        <th style="width: 50%;">Deliverables (Both Image & Video Analysis)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>1</strong></td>
+        <td>Prepare system requirements based on literature review.</td>
+        <td>Functional Requirements (FR-01 to FR-12) covering both Static Image Inspection & Sequential Dashcam Video Ingestion; 6 Non-Functional Requirements (NFR-01 to NFR-06).</td>
+      </tr>
+      <tr>
+        <td><strong>2</strong></td>
+        <td>Design a suitable architectural framework / system model.</td>
+        <td>Complete 5-Tier Architecture handling both Static Image Multi-Scale Inference & Sequential Dashcam Video ByteTrack Processing (Light Mode).</td>
+      </tr>
+      <tr>
+        <td><strong>3</strong></td>
+        <td>Apply design principles (Patterns, UX design, APIs).</td>
+        <td>Design Patterns (Factory, Pipeline, Strategy, Repository), Light-Mode UX for both Image and Video modules, and Complete OpenAPI REST Specification.</td>
+      </tr>
+      <tr>
+        <td><strong>4</strong></td>
+        <td>Perform detail design within existing constraints.</td>
+        <td>Detailed Algorithms for Image (Multi-Scale CLAHE Fusion) & Video (ByteTrack 2-Stage Association); Mathematical Models for Area, Severity, Risk & Kinematics.</td>
+      </tr>
+      <tr>
+        <td><strong>5</strong></td>
+        <td>Appropriate tools for design, implementation & LaTeX.</td>
+        <td>Full Tools Catalog (Mermaid, PyTorch, OpenCV, FFmpeg, Vite, FastAPI) & Ready-to-Compile LaTeX Project Report Template (report.tex).</td>
+      </tr>
+      <tr>
+        <td><strong>6</strong></td>
+        <td>Module implementation & integration demonstration.</td>
+        <td>Source Code File Mapping, Demonstration URLs, and Independent Test Benchmark (80.32% mAP@50, 83.01% Precision).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>2. Item 1: System Requirements (Literature Review Alignment)</h2>
+  <div class="grid-2">
+    <div class="pipeline-card">
+      <h4>📷 Static Image Analysis Requirements</h4>
+      <p>Single road photographs require high spatial resolution to detect fine asphalt cracks and distant cavities. Key challenges: uneven road lighting, asphalt shadows, and small defect sizes.</p>
+      <ul>
+        <li><strong>FR-01: Multi-Scale Image Detection:</strong> Adaptive pyramid scales (480, 640, 896px).</li>
+        <li><strong>FR-02: Contrast-Adaptive CLAHE Pass:</strong> LAB color-space enhancement for grey road cavities.</li>
+        <li><strong>FR-03: Adaptive Defect Fusion (ADF):</strong> Containment deduplication and weighted box fusion.</li>
+      </ul>
+    </div>
+    <div class="pipeline-card">
+      <h4>🎥 Video Stream Analysis Requirements</h4>
+      <p>Dashboard camera videos require high temporal throughput and multi-object tracking. Key challenges: camera vibration, motion blur, double-counting, and codec compatibility.</p>
+      <ul>
+        <li><strong>FR-04: Video Buffered Ingestion:</strong> O(1) memory frame-by-frame streaming.</li>
+        <li><strong>FR-05: ByteTrack Multi-Object Tracking:</strong> Two-stage Kalman + Hungarian matching (#TRK-XXXX).</li>
+        <li><strong>FR-06: 15-Frame Spatial Fallback Memory:</strong> Re-identification across motion blur.</li>
+        <li><strong>FR-10: Frame-Accurate Seeking:</strong> Click-to-seek timestamp navigation.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Shared Functional Requirements (Both Pipelines)</h3>
+  <ul>
+    <li><strong>FR-07: Defect Severity Classification:</strong> Classifies every defect as High, Medium, or Low severity based on pixel area and certainty.</li>
+    <li><strong>FR-08: Composite Road Risk Scoring:</strong> Computes integer risk score ($0$ to $100$) reflecting maintenance urgency.</li>
+    <li><strong>FR-09: Real-Time HUD Overlay:</strong> Renders reticles, crosshairs, badges, and telemetry bars onto images and video frames.</li>
+    <li><strong>FR-11: Maintenance Prioritization:</strong> Dispatches defects into High, Medium, and Low Priority work-order queues.</li>
+    <li><strong>FR-12: Multi-Format Reporting:</strong> Generates structured CSV data and formatted PDF engineering reports.</li>
+  </ul>
+
+  <h2>3. Item 2: Architectural Framework & System Model (Updated 6-Column Pipeline)</h2>
+  <div class="diagram-card">
+    <div class="mermaid">
+flowchart LR
+    classDef col1 fill:#eff6ff,stroke:#2563eb,stroke-width:1.5px,color:#0f172a;
+    classDef col2 fill:#f0fdf4,stroke:#059669,stroke-width:1.5px,color:#0f172a;
+    classDef col3 fill:#faf5ff,stroke:#7c3aed,stroke-width:1.5px,color:#0f172a;
+    classDef col4 fill:#eff6ff,stroke:#0284c7,stroke-width:1.5px,color:#0f172a;
+    classDef col5 fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#0f172a;
+    classDef col6 fill:#fdf4ff,stroke:#c026d3,stroke-width:1.5px,color:#0f172a;
+    classDef storage fill:#f8fafc,stroke:#475569,stroke-width:1.5px,color:#0f172a;
+
+    subgraph C1 ["1. Data Acquisition Layer"]
+        C1_Img["Road Images<br/>(.jpg, .png, .webp)"]:::col1
+        C1_Vid["Road Videos<br/>(.mp4, .avi, .mov)"]:::col1
+        C1_GPS["Geospatial Data<br/>(GPS coords, road tags)"]:::col1
+    end
+
+    subgraph C2 ["2. Data Preprocessing Layer"]
+        C2_Val["Input Validation<br/>(Mime-type verify)"]:::col2
+        C2_Qual["Image Quality Check<br/>& LAB CLAHE Booster"]:::col2
+        C2_Norm["Multi-Scale Resizing<br/>& Aspect Ratio Filter (h/w <= 3.2)"]:::col2
+        C2_Frame["Buffered Video Frame<br/>Extraction (O(1) memory)"]:::col2
+    end
+
+    subgraph C3 ["3. AI Detection Layer"]
+        C3_YOLO["Ultralytics YOLO11m<br/>Deep Vision Engine<br/>(125 layers, 20M params)"]:::col3
+        C3_Out["Outputs:<br/>• Bounding Boxes<br/>• Confidence Scores<br/>• Pothole Class Labels<br/>• Adaptive Defect Fusion"]:::col3
+    end
+
+    subgraph C4 ["4. Object Tracking Layer"]
+        C4_BT["ByteTrack Multi-Object<br/>Tracking (2-Stage Matching)"]:::col4
+        C4_ID["Persistent Tracking IDs<br/>(#TRK-XXXX)"]:::col4
+        C4_Count["Unique Defect Counting<br/>Registry"]:::col4
+        C4_Mem["15-Frame Spatial IoU<br/>Memory Re-ID Fallback"]:::col4
+    end
+
+    subgraph C5 ["5. Analysis & Decision Layer"]
+        C5_Feat["Visual Feature Extraction<br/>(Pixel Area, Conf, Track Persistence)"]:::col5
+        C5_Sev["Severity Assessment<br/>(High, Medium, Low)"]:::col5
+        C5_Risk["Road-Risk Scoring<br/>(Composite Formula 0-100)"]:::col5
+        C5_Pri["Maintenance Priority<br/>Classification"]:::col5
+        C5_Levels["Risk Levels:<br/>🟢 Low | 🟡 Medium | 🔴 High"]:::col5
+    end
+
+    subgraph C6 ["6. Application & Reporting Layer"]
+        C6_Dash["React 18 + Vite Web UI<br/>(FastAPI REST Backend)"]:::col6
+        C6_Feat["Interactive Capabilities:<br/>• Threshold Filtering Slider<br/>• Click-to-Seek by #TRK<br/>• Telemetry KPI Dashboard<br/>• Road Risk Map View"]:::col6
+        C6_Out["Outputs & Reports:<br/>• Web H.264 Video (+faststart)<br/>• Base64 Image Previews<br/>• CSV & PDF Work Orders"]:::col6
+    end
+
+    subgraph C7 ["Persistent Results & Artifact Storage"]
+        C7_Disk["backend/uploads/ (Staging) | backend/outputs/ (MP4s & JPEGs) | In-Memory Telemetry"]:::storage
+    end
+
+    C1_Img & C1_Vid --> C2_Val
+    C2_Val --> C2_Qual --> C2_Norm --> C2_Frame
+    C2_Frame --> C3_YOLO
+    C3_YOLO --> C3_Out
+
+    C3_Out -->|"For Videos: YOLO -> ByteTrack"| C4_BT
+    C4_BT --> C4_ID --> C4_Count --> C4_Mem
+    C4_Mem --> C5_Feat
+
+    C3_Out -->|"For Images: YOLO -> Analysis"| C5_Feat
+    C5_Feat --> C5_Sev --> C5_Risk --> C5_Pri --> C5_Levels
+
+    C5_Levels --> C6_Dash
+    C6_Dash --> C6_Feat --> C6_Out
+
+    C5_Levels -.->|"Optional Storage Flow"| C7_Disk
+    C4_Count -.->|"Optional Storage Flow"| C7_Disk
+    </div>
+  </div>
+
+  <h2>4. Item 3: Design Principles, UX & REST API Specifications</h2>
+
+  <h3>Structure of APIs (FastAPI REST Contract)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Method</th>
+        <th>Route</th>
+        <th>Payload</th>
+        <th>Response</th>
+        <th>Pipeline Scope</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>GET</code></td>
+        <td><code>/health</code></td>
+        <td>None</td>
+        <td><code>{"status":"ok", "ai_active":true}</code></td>
+        <td>Global System Health</td>
+      </tr>
+      <tr>
+        <td><code>POST</code></td>
+        <td><code>/detect/image</code></td>
+        <td>Multipart (file, conf)</td>
+        <td><code>ImageAnalysisResponse</code> (BBoxes, areas, Base64 JPEG)</td>
+        <td>Image Analysis Pipeline</td>
+      </tr>
+      <tr>
+        <td><code>POST</code></td>
+        <td><code>/detect/video</code></td>
+        <td>Multipart (file, conf, slow_mo)</td>
+        <td><code>VideoAnalysisResponse</code> (unique defects, URL, FPS)</td>
+        <td>Video Analysis Pipeline</td>
+      </tr>
+      <tr>
+        <td><code>GET</code></td>
+        <td><code>/detections</code></td>
+        <td>Query: limit, severity</td>
+        <td><code>List[DetectionRecord]</code></td>
+        <td>Shared Defect Telemetry</td>
+      </tr>
+      <tr>
+        <td><code>GET</code></td>
+        <td><code>/overview/kpis</code></td>
+        <td>None</td>
+        <td><code>{"total_potholes": int, ...}</code></td>
+        <td>Global Dashboard KPIs</td>
+      </tr>
+      <tr>
+        <td><code>GET</code></td>
+        <td><code>/api/outputs/{file}</code></td>
+        <td>Path parameter</td>
+        <td>Binary stream (video/mp4 or image/jpeg)</td>
+        <td>Media Streaming</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>5. Item 4: Detailed Design (Algorithms & Mathematical Models)</h2>
+
+  <h3>Algorithm 1: Multi-Scale CLAHE Defect Fusion (Image Pipeline)</h3>
+  <pre>
+1. Ingest image I and determine dimensions (w, h).
+2. Set adaptive pyramid scales: scales = [480, 640] if max(w,h) < 600 else [640, 896].
+3. MULTI-SCALE INFERENCE PASSES:
+   FOR EACH scale s IN scales DO:
+     - Run Primary YOLO11m Detector: B_1 = M_pri(I, imgsz=s, conf=0.08)
+     - Run Multi-Scale Video Model:   B_2 = M_sec(I, imgsz=s, conf=0.08)
+     - Run Rough Asphalt Specialist:  B_3 = M_ter(I, imgsz=s, conf=0.08)
+     - Accumulate raw candidate bounding boxes: raw_boxes += (B_1 + B_2 + B_3)
+   END FOR
+4. CONTRAST-BOOSTED PASS (CLAHE):
+   - Convert I to LAB color space; split into (L, A, B).
+   - Apply CLAHE on L-channel: L_eq = CLAHE(L, clipLimit=2.2, tileGrid=(8,8)).
+   - Reconstruct BGR image: I_clahe = Merge(L_eq, A, B).
+   - Run M_pri and M_sec on I_clahe at scale[0] and accumulate to raw_boxes.
+5. ADAPTIVE DEFECT FUSION & CONTAINMENT DEDUPLICATION:
+   - Filter candidate boxes where conf < conf_threshold.
+   - Merge overlapping boxes with IoU >= 0.40 using weighted box averaging.
+   - Suppress nested duplicate boxes where Box_A is > 75% contained inside Box_B.
+6. TELEMETRY & HUD OVERLAY:
+   - For each refined box: Area A = w * h, Severity = estimate_severity(A, conf), Risk = calculate_risk_score(Severity, conf, A).
+   - Draw futuristic corner brackets, color-coded border, and confidence badge.
+   - Encode to JPEG and generate Base64 thumbnail string.
+  </pre>
+
+  <h3>Algorithm 2: Two-Stage ByteTrack with 15-Frame Spatial Memory (Video Pipeline)</h3>
+  <pre>
+1. Open video with cv2.VideoCapture; extract in_fps, frame_count, width, height.
+2. Compute output playback rate: out_fps = max(10.0, round(in_fps * 0.5, 2)) if slow_motion else in_fps.
+3. FOR EACH frame F IN video DO:
+   - Run YOLO11m inference (imgsz=768, conf=0.12).
+   - Discard vertical curb noise where (height / width) > 3.2.
+   - Partition candidate detections: D_high (conf >= 0.18) and D_low (0.08 <= conf < 0.18).
+   - Predict existing tracklet positions using Kalman Filter.
+   - STAGE 1: Match predicted tracklets with D_high via Hungarian Algorithm (IoU >= 0.45).
+   - STAGE 2: Match unmatched tracklets with D_low via Second Hungarian Pass.
+   - Update matched tracklets; buffer unmatched tracklets up to 45 frames.
+   - SPATIAL FALLBACK: For unmatched D_high boxes, check active_recent_tracks within last 15 frames.
+     If IoU >= 0.25 with known defect, re-assign that defect ID; else initialize new #TRK-XXXX.
+   - Update lifetime telemetry: max_conf, max_area, severity, risk score, first_frame.
+   - Draw HUD corner reticles, center crosshair, #TRK badge, and top telemetry counter bar.
+   - Write annotated frame to raw video stream.
+   END FOR
+4. TRANSCODING: Execute FFmpeg transcode (libx264, yuv420p, +faststart, -crf 23).
+5. Return unique defect list, summary counts, and direct streamable URL.
+  </pre>
+
+  <h3>Mathematical Models for Both Pipelines</h3>
+  <div class="formula-box">
+    <strong>1. Bounding Box Area (Image & Video):</strong><br>
+    w = x2 - x1, &nbsp; h = y2 - y1 &nbsp;⟹&nbsp; Area (A) = w × h &nbsp; [pixels²]<br><br>
+    <strong>2. Deterministic Severity Classification:</strong><br>
+    • HIGH: &nbsp;&nbsp; (A ≥ 5500 AND c ≥ 0.65) OR (A ≥ 3000 AND c ≥ 0.80)<br>
+    • MEDIUM: (A ≥ 1200 AND c ≥ 0.50) OR (A ≥ 800 AND c ≥ 0.65)<br>
+    • LOW: &nbsp;&nbsp;&nbsp; otherwise<br><br>
+    <strong>3. Composite Road Risk Score (0 to 100):</strong><br>
+    Base Score &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; = 75 (High) | 50 (Medium) | 24 (Low)<br>
+    Confidence Bonus = c × 15 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; [c ∈ [0, 1]]<br>
+    Area Bonus &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; = min(A / 3000, 10)<br>
+    Risk Score (R) &nbsp;&nbsp; = min(100, floor(Base Score + Confidence Bonus + Area Bonus))<br><br>
+    <strong>4. Maintenance Priority Categorization:</strong><br>
+    • High Priority (Immediate Repair): &nbsp;&nbsp;&nbsp; R ≥ 70<br>
+    • Medium Priority (Scheduled Resurfacing): 40 ≤ R &lt; 70<br>
+    • Low Priority (Routine Monitoring): &nbsp;&nbsp;&nbsp;&nbsp; R &lt; 40<br><br>
+    <strong>5. Video Kinematics & Timestamp Seeking:</strong><br>
+    Output FPS = max(10.0, round(FPS_in × 0.5, 2)) if slow_motion else round(FPS_in, 2)<br>
+    Seek Timestamp t(k) = max(0, (Frame_k - 1) / Output_FPS) &nbsp; [seconds for target frame k]
+  </div>
+
+  <h2>6. Item 6: Module Implementation & Test Verification</h2>
+  <h3>Independent Test Set Benchmark Results</h3>
+  <p>Evaluated on 185 independent, untouched test images containing 713 ground-truth defects:</p>
+
+  <div class="metric-grid">
+    <div class="metric-card">
+      <div class="metric-val">80.32%</div>
+      <div class="metric-label">mAP@50 (Independent Test)</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val">83.01%</div>
+      <div class="metric-label">Precision (Low False Alarms)</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val">69.20%</div>
+      <div class="metric-label">Recall (Detection Coverage)</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val">28.7 ms</div>
+      <div class="metric-label">Inference Latency (~35 FPS)</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    ROADVISION AI Engineering Documentation • Final Year Engineering Project • Light Mode Specification
+  </div>
+</div>
+
+</body>
+</html>

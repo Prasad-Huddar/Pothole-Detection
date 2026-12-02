@@ -26,9 +26,12 @@ export const Overview: React.FC = () => {
     highSeverity: 0,
     mediumSeverity: 0,
     lowSeverity: 0,
+    smallPotholes: 0,
     roadsRequiringAttention: 0,
     videosAnalyzed: 0,
     imagesAnalyzed: 0,
+    overallRoadCondition: 'Good',
+    avgPciScore: 100,
   });
 
   // Real live detections list
@@ -54,9 +57,12 @@ export const Overview: React.FC = () => {
           highSeverity: d.high_severity ?? 0,
           mediumSeverity: d.medium_severity ?? 0,
           lowSeverity: d.low_severity ?? 0,
+          smallPotholes: d.small_potholes ?? 0,
           roadsRequiringAttention: d.roads_requiring_attention ?? 0,
           videosAnalyzed: d.videos_analyzed ?? 0,
           imagesAnalyzed: d.images_analyzed ?? 0,
+          overallRoadCondition: d.overall_road_condition ?? 'Good',
+          avgPciScore: d.avg_pci_score ?? 100,
         });
       }
 
@@ -260,15 +266,15 @@ export const Overview: React.FC = () => {
         </div>
 
         <div className="kpi-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--accent-cyan)', marginBottom: 8 }}>
-            <Video size={18} />
-            <span style={{ fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Analyzed Media</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: stats.overallRoadCondition === 'Good' ? '#22c55e' : stats.overallRoadCondition === 'Moderate' ? '#f59e0b' : '#ef4444', marginBottom: 8 }}>
+            <TrendingUp size={18} />
+            <span style={{ fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Road Condition</span>
           </div>
-          <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-            {stats.imagesAnalyzed + stats.videosAnalyzed}
+          <div style={{ fontSize: '1.75rem', fontWeight: 800, color: stats.overallRoadCondition === 'Good' ? '#22c55e' : stats.overallRoadCondition === 'Moderate' ? '#f59e0b' : '#ef4444' }}>
+            {stats.overallRoadCondition}
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: 4 }}>
-            {stats.imagesAnalyzed} images · {stats.videosAnalyzed} videos
+            Avg PCI: {stats.avgPciScore}/100 · {stats.imagesAnalyzed + stats.videosAnalyzed} scans
           </div>
         </div>
       </div>

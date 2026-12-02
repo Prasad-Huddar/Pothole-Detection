@@ -14,8 +14,11 @@ interface LiveSource {
   high: number;
   medium: number;
   low: number;
+  small_potholes?: number;
   risk_score: number;
   risk_level: string;
+  road_condition?: string;
+  pci_score?: number;
   last_analyzed: string;
 }
 
@@ -29,9 +32,12 @@ export const Reports: React.FC = () => {
     highSeverity: 0,
     mediumSeverity: 0,
     lowSeverity: 0,
+    smallPotholes: 0,
     roadsRequiringAttention: 0,
     videosAnalyzed: 0,
     imagesAnalyzed: 0,
+    overallRoadCondition: 'Good',
+    avgPciScore: 100,
   });
 
   const [sources, setSources] = useState<LiveSource[]>([]);
@@ -53,9 +59,12 @@ export const Reports: React.FC = () => {
           highSeverity: d.high_severity ?? 0,
           mediumSeverity: d.medium_severity ?? 0,
           lowSeverity: d.low_severity ?? 0,
+          smallPotholes: d.small_potholes ?? 0,
           roadsRequiringAttention: d.roads_requiring_attention ?? 0,
           videosAnalyzed: d.videos_analyzed ?? 0,
           imagesAnalyzed: d.images_analyzed ?? 0,
+          overallRoadCondition: d.overall_road_condition ?? 'Good',
+          avgPciScore: d.avg_pci_score ?? 100,
         });
       }
 
@@ -78,11 +87,12 @@ export const Reports: React.FC = () => {
   }, []);
 
   const handleCSV = () => {
-    const headers = ['Unique ID', 'Tracking ID', 'Source Roadway', 'Severity', 'Confidence', 'Risk Score', 'Priority', 'Status', 'Timestamp'];
+    const headers = ['Unique ID', 'Tracking ID', 'Source Roadway', 'Size Tier', 'Severity', 'Confidence', 'Risk Score', 'Priority', 'Status', 'Timestamp'];
     const rows = detections.map((d) => [
       d.id,
       d.tracking_id ?? '',
       d.source ?? 'Inspected Road',
+      d.size_category ?? 'Small',
       d.severity,
       (Number(d.confidence) * 100).toFixed(1) + '%',
       d.risk_score,
@@ -149,10 +159,11 @@ export const Reports: React.FC = () => {
     y += 16;
 
     sectionTitle('Real-Time Detection Summary');
+    row('Overall Road Condition', `${stats.overallRoadCondition} Condition (Avg PCI: ${stats.avgPciScore}/100)`);
     row('Total Unique Potholes', String(stats.totalUniquePotholes));
     row('High Severity Hazards', String(stats.highSeverity));
     row('Medium Severity Defects', String(stats.mediumSeverity));
-    row('Low Severity Depressions', String(stats.lowSeverity));
+    row('Low Severity / Little Defects', `${stats.lowSeverity} (${stats.smallPotholes} small footprint)`);
     row('Roads / Sources Inspected', String(stats.roadsRequiringAttention));
     row('Videos Analyzed', String(stats.videosAnalyzed));
     row('Images Analyzed', String(stats.imagesAnalyzed));
@@ -172,7 +183,7 @@ export const Reports: React.FC = () => {
     sectionTitle('Active Analyzed Road Sources');
     if (sources.length > 0) {
       sources.slice(0, 6).forEach((src) => {
-        row(src.name, `${src.unique_potholes} potholes — ${src.risk_level} Risk (Score: ${src.risk_score})`);
+        row(src.name, `${src.road_condition || 'Moderate'} Condition (PCI ${src.pci_score ?? 65}) — ${src.unique_potholes} potholes`);
       });
     } else {
       row('Sources', 'No media sources analyzed yet.');
@@ -241,17 +252,17 @@ export const Reports: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, marginBottom: 20 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14, marginBottom: 20 }}>
           {[
-            { label: 'Total Unique Potholes', value: stats.totalUniquePotholes, color: 'var(--accent-blue)' },
+            { label: 'Overall Road Condition', value: stats.overallRoadCondition, color: stats.overallRoadCondition === 'Good' ? '#22c55e' : stats.overallRoadCondition === 'Moderate' ? '#f59e0b' : '#ef4444' },
+            { label: 'Avg. PCI Score', value: `${stats.avgPciScore}/100`, color: 'var(--accent-blue)' },
+            { label: 'Total Unique Potholes', value: stats.totalUniquePotholes, color: 'var(--text-primary)' },
             { label: 'High Severity', value: stats.highSeverity, color: '#ef4444' },
-            { label: 'Medium Severity', value: stats.mediumSeverity, color: '#f59e0b' },
-            { label: 'Low Severity', value: stats.lowSeverity, color: '#22c55e' },
-            { label: 'Videos Analyzed', value: stats.videosAnalyzed, color: 'var(--text-primary)' },
-            { label: 'Images Analyzed', value: stats.imagesAnalyzed, color: 'var(--text-primary)' },
+            { label: 'Little / Small Potholes', value: stats.smallPotholes, color: '#38bdf8' },
+            { label: 'Media Analyzed', value: stats.imagesAnalyzed + stats.videosAnalyzed, color: '#22c55e' },
           ].map((s) => (
             <div key={s.label} style={{ background: 'var(--bg-elevated)', borderRadius: 10, padding: 14 }}>
-              <div style={{ fontSize: '1.625rem', fontWeight: 800, color: s.color }}>{s.value}</div>
+              <div style={{ fontSize: '1.5rem', fontWeight: 800, color: s.color }}>{s.value}</div>
               <div style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: 4 }}>{s.label}</div>
             </div>
           ))}
@@ -300,42 +311,46 @@ export const Reports: React.FC = () => {
                 <tr>
                   <th>Source</th>
                   <th>Type</th>
+                  <th>Road Condition</th>
+                  <th>PCI Score</th>
                   <th>Unique Potholes</th>
-                  <th>High</th>
-                  <th>Medium</th>
-                  <th>Low</th>
-                  <th>Risk Score</th>
+                  <th>Little</th>
+                  <th>Peak Risk</th>
                   <th>Risk Level</th>
                   <th>Last Analyzed</th>
                 </tr>
               </thead>
               <tbody>
-                {sources.map((s) => (
-                  <tr key={s.id}>
-                    <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{s.name}</td>
-                    <td style={{ color: 'var(--text-secondary)', textTransform: 'capitalize' }}>{s.type}</td>
-                    <td style={{ fontWeight: 700 }}>{s.unique_potholes}</td>
-                    <td style={{ color: '#ef4444', fontWeight: 600 }}>{s.high}</td>
-                    <td style={{ color: '#f59e0b', fontWeight: 600 }}>{s.medium}</td>
-                    <td style={{ color: '#22c55e', fontWeight: 600 }}>{s.low}</td>
-                    <td
-                      style={{
-                        fontWeight: 700,
-                        color: s.risk_score >= 70 ? '#ef4444' : s.risk_score >= 40 ? '#f59e0b' : '#22c55e',
-                      }}
-                    >
-                      {s.risk_score}
-                    </td>
-                    <td>
-                      <span className={`badge ${s.risk_level === 'High' ? 'badge-high' : s.risk_level === 'Medium' ? 'badge-medium' : 'badge-low'}`}>
-                        {s.risk_level}
-                      </span>
-                    </td>
-                    <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                      {formatDateTime(s.last_analyzed)}
-                    </td>
-                  </tr>
-                ))}
+                {sources.map((s) => {
+                  const cond = s.road_condition || (s.risk_level === 'High' ? 'Bad' : s.risk_level === 'Medium' ? 'Moderate' : 'Good');
+                  const condBadge = cond === 'Good' ? 'badge-low' : cond === 'Moderate' ? 'badge-medium' : 'badge-high';
+                  return (
+                    <tr key={s.id}>
+                      <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{s.name}</td>
+                      <td style={{ color: 'var(--text-secondary)', textTransform: 'capitalize' }}>{s.type}</td>
+                      <td><span className={`badge ${condBadge}`}>{cond}</span></td>
+                      <td style={{ fontWeight: 700, color: cond === 'Good' ? '#22c55e' : cond === 'Moderate' ? '#f59e0b' : '#ef4444' }}>{s.pci_score ?? 65}/100</td>
+                      <td style={{ fontWeight: 700 }}>{s.unique_potholes}</td>
+                      <td style={{ color: '#38bdf8', fontWeight: 600 }}>{s.small_potholes ?? s.low}</td>
+                      <td
+                        style={{
+                          fontWeight: 700,
+                          color: s.risk_score >= 70 ? '#ef4444' : s.risk_score >= 40 ? '#f59e0b' : '#22c55e',
+                        }}
+                      >
+                        {s.risk_score}
+                      </td>
+                      <td>
+                        <span className={`badge ${s.risk_level === 'High' ? 'badge-high' : s.risk_level === 'Medium' ? 'badge-medium' : 'badge-low'}`}>
+                          {s.risk_level}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        {formatDateTime(s.last_analyzed)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -34,6 +34,8 @@ export const analyticsApi = {
   getStats: () => api.get('/analytics/stats'),
   getDetections: () => api.get('/analytics/detections'),
   getSources: () => api.get('/analytics/sources'),
+  updateSourceLocation: (id: string, data: { road_label?: string; lat?: number; lng?: number }) =>
+    api.patch(`/analytics/sources/${id}/location`, data),
   resetActivity: () => api.post('/analytics/reset'),
   updateStatus: (id: string, status: string) => api.patch(`/analytics/detections/${id}/status`, { status }),
 };

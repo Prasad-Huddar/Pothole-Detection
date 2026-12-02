@@ -1,12 +1,13 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
-  Video as VideoIcon, Upload, Play, Clock, Film, Layers,
-  CircleDot, CheckCircle2, AlertCircle, Download, Info, Cpu, Activity,
-  Search, Crosshair, ShieldAlert, Sparkles, Filter, ChevronRight, RefreshCw
+  Video as VideoIcon, Upload, Play, Clock,
+  CheckCircle2, AlertCircle, Download, Cpu, Activity,
+  Search, Crosshair, ShieldAlert, Sparkles, Filter, RefreshCw, FileSpreadsheet,
 } from 'lucide-react';
-import { Detection } from '../types';
-import { severityBadgeClass, riskColor, formatDuration } from '../utils/helpers';
+import { Detection, RoadConditionReport, SizeCategory } from '../types';
+import { severityBadgeClass, riskColor } from '../utils/helpers';
 import { videoApi } from '../services/api';
+import { RoadConditionBanner } from '../components/RoadConditionBanner';
 
 interface VideoJob {
   jobId: string;
@@ -20,6 +21,7 @@ interface VideoJob {
   uniquePotholes: number;
   errorMessage?: string;
   detections: Detection[];
+  roadCondition?: RoadConditionReport;
   processedVideoUrl?: string;
   isDemo: boolean;
 }
@@ -50,6 +52,7 @@ export const VideoAnalysis: React.FC = () => {
   const [currentStage, setCurrentStage] = useState('Initializing...');
   const [viewMode, setViewMode] = useState<'annotated' | 'original'>('annotated');
   const [severityFilter, setSeverityFilter] = useState<'all' | 'High' | 'Medium' | 'Low'>('all');
+  const [sizeFilter, setSizeFilter] = useState<'all' | SizeCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPotholeId, setSelectedPotholeId] = useState<string | null>(null);
   const [slowMotion, setSlowMotion] = useState(true);
@@ -149,8 +152,22 @@ export const VideoAnalysis: React.FC = () => {
         status: 'Pending Review',
         frameNumber: d.frame_number ?? 1,
         area: d.area ?? 5000,
+        areaPct: d.area_pct ?? undefined,
+        sizeCategory: d.size_category ?? undefined,
         bbox: d.bbox ? [d.bbox.x1, d.bbox.y1, d.bbox.x2, d.bbox.y2] : [100, 100, 200, 200],
       }));
+
+      const rcRaw = data.road_condition;
+      const roadCondition: RoadConditionReport | undefined = rcRaw ? {
+        condition: rcRaw.condition || 'Moderate',
+        conditionLabel: rcRaw.condition_label || `${rcRaw.condition || 'Moderate'} Condition`,
+        pciScore: Number(rcRaw.pci_score ?? 65),
+        damageCoveragePct: Number(rcRaw.damage_coverage_pct ?? 0),
+        smallPotholes: Number(rcRaw.small_potholes ?? 0),
+        mediumPotholes: Number(rcRaw.medium_potholes ?? 0),
+        largePotholes: Number(rcRaw.large_potholes ?? 0),
+        summary: rcRaw.summary || '',
+      } : undefined;
 
       const fps = data.fps || (slowMotion ? 15 : 25);
       const totalFrames = data.total_frames || data.processed_frames || 100;
@@ -167,6 +184,7 @@ export const VideoAnalysis: React.FC = () => {
         totalDetections: data.total_detections || normalizedDetections.length,
         uniquePotholes: data.unique_potholes || normalizedDetections.length,
         detections: normalizedDetections,
+        roadCondition,
         processedVideoUrl: data.processed_video_url || undefined,
         isDemo: false,
       });
@@ -247,17 +265,42 @@ export const VideoAnalysis: React.FC = () => {
     setSelectedPotholeId(null);
   };
 
-  // Filter side panel detections — also apply confidence threshold client-side
+  // Filter side panel detections — also apply confidence & size threshold client-side
   // so the slider works interactively after analysis is complete
   const filteredDetections = (job?.detections || []).filter((d) => {
     const matchesConfidence = d.confidence >= confidence;
     const matchesSeverity = severityFilter === 'all' || d.severity === severityFilter;
+    const matchesSize = sizeFilter === 'all' || (d.sizeCategory || 'Small') === sizeFilter;
     const matchesSearch =
       !searchQuery ||
       (d.trackingId && d.trackingId.toLowerCase().includes(searchQuery.toLowerCase())) ||
       d.id.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesConfidence && matchesSeverity && matchesSearch;
+    return matchesConfidence && matchesSeverity && matchesSize && matchesSearch;
   });
+
+  const exportVideoCSV = () => {
+    if (!job) return;
+    const headers = ['Unique ID', 'Track ID', 'Frame #', 'Size Tier', 'Severity', 'Confidence %', 'Risk Score', 'Area px2', 'Priority'];
+    const rows = filteredDetections.map((d) => [
+      d.id,
+      d.trackingId || '',
+      d.frameNumber ?? 1,
+      d.sizeCategory || 'Small',
+      d.severity,
+      (d.confidence * 100).toFixed(1),
+      d.riskScore,
+      d.area || 0,
+      d.priority,
+    ]);
+    const csv = [headers, ...rows].map((r) => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${file?.name?.replace(/\.[^/.]+$/, '') || 'road_video'}_telemetry.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -402,16 +445,67 @@ export const VideoAnalysis: React.FC = () => {
                 </div>
 
                 {job?.processedVideoUrl && (
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={handleDownloadVideo}
-                    title="Download Analyzed MP4 with HUD"
-                    style={{ gap: 6, padding: '7px 14px' }}
-                  >
-                    <Download size={14} /> Download Analyzed Video
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={exportVideoCSV}
+                      title="Export Tracked Pothole CSV"
+                      style={{ gap: 5, padding: '7px 12px' }}
+                    >
+                      <FileSpreadsheet size={13} /> Export CSV
+                    </button>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={handleDownloadVideo}
+                      title="Download Analyzed MP4 with HUD"
+                      style={{ gap: 6, padding: '7px 14px' }}
+                    >
+                      <Download size={14} /> Download Analyzed Video
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {/* Interactive Road Hazard Timeline Strip */}
+              {job && job.detections.length > 0 && (
+                <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-base)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: 6 }}>
+                    <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>Road Hazard Timeline (click marker to jump)</span>
+                    <span>Frame 1 → {job.processedFrames}</span>
+                  </div>
+                  <div style={{ position: 'relative', height: 20, background: 'var(--bg-elevated)', borderRadius: 6, border: '1px solid var(--border-subtle)', overflow: 'hidden' }}>
+                    {job.detections.map((d) => {
+                      const pctLeft = Math.max(2, Math.min(98, (((d.frameNumber || 1) - 1) / Math.max(1, job.processedFrames - 1)) * 100));
+                      const mColor = d.severity === 'High' ? '#ef4444' : d.severity === 'Medium' ? '#f59e0b' : '#22c55e';
+                      const isSel = selectedPotholeId === d.id;
+                      return (
+                        <button
+                          key={`tl-${d.id}`}
+                          type="button"
+                          title={`${d.trackingId} · Frame #${d.frameNumber} · ${d.severity} (${d.sizeCategory || 'Small'})`}
+                          onClick={() => {
+                            setSelectedPotholeId(d.id);
+                            seekToPothole(d.frameNumber);
+                          }}
+                          style={{
+                            position: 'absolute',
+                            left: `${pctLeft}%`,
+                            top: '50%',
+                            transform: 'translate(-50%, -50%)',
+                            width: isSel ? 12 : 8,
+                            height: isSel ? 14 : 12,
+                            borderRadius: 3,
+                            background: mColor,
+                            border: isSel ? '2px solid #ffffff' : 'none',
+                            cursor: 'pointer',
+                            zIndex: isSel ? 5 : 2,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -521,6 +615,9 @@ export const VideoAnalysis: React.FC = () => {
             </button>
           )}
 
+          {/* Road Surface Health Verdict (Good / Moderate / Bad) */}
+          {job?.roadCondition && <RoadConditionBanner report={job.roadCondition} compact />}
+
           {/* Video Telemetry KPI Cards */}
           {job && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
@@ -562,7 +659,7 @@ export const VideoAnalysis: React.FC = () => {
               </div>
 
               {/* Severity Filter Tabs */}
-              <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+              <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
                 {(['all', 'High', 'Medium', 'Low'] as const).map((sev) => {
                   const count = sev === 'all' ? job.detections.length : job.detections.filter((d) => d.severity === sev).length;
                   const isActive = severityFilter === sev;
@@ -584,6 +681,37 @@ export const VideoAnalysis: React.FC = () => {
                       }}
                     >
                       {sev === 'all' ? 'All' : sev} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Size Tier Filter Tabs (including Little Potholes) */}
+              <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
+                {([
+                  { key: 'all', label: 'All Sizes' },
+                  { key: 'Large', label: `Large (${job.detections.filter(d => d.sizeCategory === 'Large').length})` },
+                  { key: 'Medium', label: `Medium (${job.detections.filter(d => d.sizeCategory === 'Medium').length})` },
+                  { key: 'Small', label: `Little (${job.detections.filter(d => (d.sizeCategory || 'Small') === 'Small').length})` },
+                ] as const).map((sz) => {
+                  const isActive = sizeFilter === sz.key;
+                  return (
+                    <button
+                      key={sz.key}
+                      onClick={() => setSizeFilter(sz.key)}
+                      style={{
+                        padding: '3px 8px',
+                        borderRadius: 5,
+                        border: '1px solid',
+                        borderColor: isActive ? '#38bdf8' : 'var(--border-subtle)',
+                        background: isActive ? 'rgba(56,189,248,0.12)' : 'transparent',
+                        color: isActive ? '#38bdf8' : 'var(--text-muted)',
+                        fontSize: '0.7rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {sz.label}
                     </button>
                   );
                 })}
@@ -645,6 +773,9 @@ export const VideoAnalysis: React.FC = () => {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '0.85rem', color: '#22c55e', background: 'rgba(34,197,94,0.1)', padding: '2px 6px', borderRadius: 4 }}>
                             {d.trackingId || d.id}
+                          </span>
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 6px', borderRadius: 4, background: 'var(--bg-elevated)', color: d.sizeCategory === 'Small' ? '#38bdf8' : 'var(--text-secondary)' }}>
+                            {d.sizeCategory || 'Small'}
                           </span>
                           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                             Frame #{d.frameNumber ?? 1}

@@ -2,22 +2,103 @@ import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   Upload, Image as ImageIcon, ScanSearch, RotateCcw,
   CheckCircle2, AlertCircle, AlertTriangle, Download, Cpu,
-  Eye, EyeOff, Sliders, Tag, Crosshair, Sparkles, RefreshCw,
+  Eye, EyeOff, Sliders, Tag, Crosshair, RefreshCw, Flame, FileSpreadsheet,
 } from 'lucide-react';
 import { detectionApi, systemApi } from '../services/api';
-import type { Detection } from '../types';
+import type { Detection, RoadConditionReport, SizeCategory } from '../types';
 import { severityBadgeClass, riskColor } from '../utils/helpers';
+import { RoadConditionBanner } from '../components/RoadConditionBanner';
 
 interface AnalysisResult {
   totalDetections: number;
   imageWidth?: number;
   imageHeight?: number;
   detections: Detection[];
+  roadCondition?: RoadConditionReport;
   processedImageUrl?: string;
   processedImageBase64?: string;
   isDemo: boolean;
   engine?: string;
 }
+
+const mapRoadCondition = (rc: any): RoadConditionReport | undefined => {
+  if (!rc) return undefined;
+  return {
+    condition: rc.condition || 'Moderate',
+    conditionLabel: rc.condition_label || `${rc.condition || 'Moderate'} Condition`,
+    pciScore: Number(rc.pci_score ?? 65),
+    damageCoveragePct: Number(rc.damage_coverage_pct ?? 0),
+    smallPotholes: Number(rc.small_potholes ?? 0),
+    mediumPotholes: Number(rc.medium_potholes ?? 0),
+    largePotholes: Number(rc.large_potholes ?? 0),
+    summary: rc.summary || '',
+  };
+};
+
+const computeDynamicRoadCondition = (
+  dets: Detection[],
+  frameArea: number
+): RoadConditionReport => {
+  const total = dets.length;
+  const high = dets.filter((d) => d.severity === 'High').length;
+  const med = dets.filter((d) => d.severity === 'Medium').length;
+  const low = dets.filter((d) => d.severity === 'Low').length;
+  const smallC = dets.filter((d) => (d.sizeCategory || 'Small') === 'Small').length;
+  const medC = dets.filter((d) => d.sizeCategory === 'Medium').length;
+  const largeC = dets.filter((d) => d.sizeCategory === 'Large').length;
+  const rawArea = dets.reduce((s, d) => s + (d.area || 0), 0);
+  const damageCov = Math.round(Math.min(100, (rawArea / Math.max(frameArea, 1)) * 100) * 100) / 100;
+
+  if (total === 0) {
+    return {
+      condition: 'Good',
+      conditionLabel: 'Good Condition',
+      pciScore: 98,
+      damageCoveragePct: 0,
+      smallPotholes: 0,
+      mediumPotholes: 0,
+      largePotholes: 0,
+      summary: 'No potholes detected at current confidence filter. Pavement surface appears clean and intact.',
+    };
+  }
+
+  let pci = Math.round(Math.max(5, Math.min(96, 100 - (high * 18 + med * 9 + low * 3.5) - Math.min(28, damageCov * 2.2))));
+  if (pci >= 75 && high === 0) {
+    return {
+      condition: 'Good',
+      conditionLabel: 'Good Condition',
+      pciScore: pci,
+      damageCoveragePct: damageCov,
+      smallPotholes: smallC,
+      mediumPotholes: medC,
+      largePotholes: largeC,
+      summary: `Road surface is in good overall condition with ${total} minor/isolated defect(s) (${smallC} small pothole(s), ${damageCov.toFixed(1)}% surface impact).`,
+    };
+  } else if (pci >= 45 && high <= 1) {
+    pci = Math.min(pci, 74);
+    return {
+      condition: 'Moderate',
+      conditionLabel: 'Moderate Condition',
+      pciScore: pci,
+      damageCoveragePct: damageCov,
+      smallPotholes: smallC,
+      mediumPotholes: medC,
+      largePotholes: largeC,
+      summary: `Roadway is in moderate condition with ${total} detected defect(s) (${high} high, {med} medium, ${low} small/low) across ${damageCov.toFixed(1)}% of the road view.`.replace('{med}', String(med)),
+    };
+  }
+  pci = Math.min(pci, 44);
+  return {
+    condition: 'Bad',
+    conditionLabel: 'Bad Condition',
+    pciScore: pci,
+    damageCoveragePct: damageCov,
+    smallPotholes: smallC,
+    mediumPotholes: medC,
+    largePotholes: largeC,
+    summary: `Roadway is in bad condition with ${total} pothole(s) (${high} high-severity, ${med} medium, ${smallC} small pitting, ${damageCov.toFixed(1)}% affected area).`,
+  };
+};
 
 // Normalize bounding boxes from any format
 const normalizeBBox = (bbox: unknown): [number, number, number, number] | null => {
@@ -232,6 +313,8 @@ export const DetectionPage: React.FC = () => {
   // Display controls
   const [showBoxes, setShowBoxes] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [sizeFilter, setSizeFilter] = useState<'all' | SizeCategory>('all');
   const [hoveredDetId, setHoveredDetId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'annotated' | 'original'>('annotated');
   const [imgNaturalSize, setImgNaturalSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -322,6 +405,8 @@ export const DetectionPage: React.FC = () => {
         status: 'Pending Review',
         bbox: normalizeBBox(d.bbox) || [100, 100, 300, 250],
         area: d.area || 15000,
+        areaPct: d.area_pct ?? undefined,
+        sizeCategory: d.size_category ?? undefined,
       }));
 
       if (data.image_width && data.image_height) {
@@ -333,6 +418,7 @@ export const DetectionPage: React.FC = () => {
         imageWidth: data.image_width || undefined,
         imageHeight: data.image_height || undefined,
         detections: normalizedDetections,
+        roadCondition: mapRoadCondition(data.road_condition),
         processedImageUrl: data.processed_image_url || undefined,
         processedImageBase64: data.processed_image_base64 || undefined,
         isDemo: data.is_demo || false,
@@ -371,10 +457,40 @@ export const DetectionPage: React.FC = () => {
     setHoveredDetId(null);
   };
 
-  // Filter detections live by confidence threshold (default 0.10 shows all backend results)
-  const activeDetections = (result?.detections || []).filter(
+  // Filter detections live by confidence threshold & size category
+  const confidenceDetections = (result?.detections || []).filter(
     (d) => d.confidence >= confidence
   );
+  const activeDetections = confidenceDetections.filter(
+    (d) => sizeFilter === 'all' || (d.sizeCategory || 'Small') === sizeFilter
+  );
+  const frameAreaPx = (result?.imageWidth || imgNaturalSize.width || 1280) * (result?.imageHeight || imgNaturalSize.height || 720);
+  const effectiveConditionReport: RoadConditionReport | undefined = result
+    ? (confidence <= 0.15 && result.roadCondition ? result.roadCondition : computeDynamicRoadCondition(confidenceDetections, frameAreaPx))
+    : undefined;
+
+  const exportImageCSV = () => {
+    if (!result) return;
+    const headers = ['Track ID', 'Unique ID', 'Size Tier', 'Severity', 'Confidence %', 'Risk Score', 'Pixel Area', 'Priority'];
+    const rows = activeDetections.map((d) => [
+      d.trackingId || '',
+      d.id,
+      d.sizeCategory || 'Small',
+      d.severity,
+      (d.confidence * 100).toFixed(1),
+      d.riskScore,
+      d.area || 0,
+      d.priority,
+    ]);
+    const csv = [headers, ...rows].map((r) => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `road_inspection_${file?.name?.replace(/\.[^/.]+$/, '') || 'report'}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   // Download high-resolution annotated image without double-text rendering
   const downloadAnnotatedImage = () => {
@@ -722,6 +838,16 @@ export const DetectionPage: React.FC = () => {
                     <Tag size={14} color={showLabels ? 'var(--accent-blue)' : 'inherit'} />
                   </button>
 
+                  {/* Toggle Damage Heatmap */}
+                  <button
+                    className={`btn btn-sm ${showHeatmap ? 'btn-secondary' : 'btn-ghost'}`}
+                    onClick={() => setShowHeatmap(!showHeatmap)}
+                    title="Toggle Surface Risk Heatmap"
+                    style={{ padding: '5px 9px' }}
+                  >
+                    <Flame size={14} color={showHeatmap ? '#f97316' : 'inherit'} />
+                  </button>
+
                   {/* Download */}
                   <button
                     className="btn btn-secondary btn-sm"
@@ -756,6 +882,51 @@ export const DetectionPage: React.FC = () => {
                     onLoad={onImageLoad}
                     style={{ maxWidth: '100%', height: 'auto', maxHeight: 420, display: 'block' }}
                   />
+
+                  {/* Thermal Risk Heatmap Overlay */}
+                  {viewMode === 'annotated' && showHeatmap && (imgNaturalSize.width > 0 || !!result?.imageWidth) && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        pointerEvents: 'none',
+                        overflow: 'hidden',
+                        zIndex: 6,
+                      }}
+                    >
+                      {activeDetections.map((d) => {
+                        const coords = normalizeBBox(d.bbox);
+                        if (!coords) return null;
+                        const [x1, y1, x2, y2] = coords;
+                        const baseW = imgNaturalSize.width || result?.imageWidth || 640;
+                        const baseH = imgNaturalSize.height || result?.imageHeight || 480;
+                        const cx = (((x1 + x2) / 2) / baseW) * 100;
+                        const cy = (((y1 + y2) / 2) / baseH) * 100;
+                        const sizePct = Math.max(12, Math.min(34, (Math.max(x2 - x1, y2 - y1) / Math.min(baseW, baseH)) * 140));
+                        const glow = d.severity === 'High'
+                          ? 'rgba(239, 68, 68, 0.58)'
+                          : d.severity === 'Medium'
+                          ? 'rgba(245, 158, 11, 0.50)'
+                          : 'rgba(56, 189, 248, 0.45)';
+                        return (
+                          <div
+                            key={`heat-${d.id}`}
+                            style={{
+                              position: 'absolute',
+                              left: `${cx}%`,
+                              top: `${cy}%`,
+                              width: `${sizePct}%`,
+                              aspectRatio: '1 / 1',
+                              transform: 'translate(-50%, -50%)',
+                              borderRadius: '50%',
+                              background: `radial-gradient(circle, ${glow} 0%, rgba(249,115,22,0.18) 50%, transparent 72%)`,
+                              filter: 'blur(4px)',
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {/* Real-time responsive HUD Bounding Boxes */}
                   {viewMode === 'annotated' && showBoxes && (imgNaturalSize.width > 0 || !!result?.imageWidth) && (
@@ -892,7 +1063,7 @@ export const DetectionPage: React.FC = () => {
                               </div>
                               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                                 <span style={{ color: 'var(--text-secondary)' }}>Damage Area:</span>
-                                <b>{d.area ? `${d.area.toLocaleString()} px²` : '—'}</b>
+                                <b>{d.area ? `${d.area.toLocaleString()} px²` : '—'} ({d.sizeCategory || 'Small'})</b>
                               </div>
                             </div>
                           )}
@@ -910,6 +1081,9 @@ export const DetectionPage: React.FC = () => {
                 <span>Active Filter: <strong>≥{(confidence * 100).toFixed(0)}%</strong> ({activeDetections.length} displayed)</span>
               </div>
             </div>
+
+            {/* Road Surface Health & Condition Verdict (Good / Moderate / Bad) */}
+            {effectiveConditionReport && <RoadConditionBanner report={effectiveConditionReport} />}
 
             {/* KPI Cards */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
@@ -933,14 +1107,47 @@ export const DetectionPage: React.FC = () => {
 
             {/* Detections Data Table */}
             <div className="card" style={{ padding: 16 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                <div style={{ fontWeight: 700, fontSize: '0.875rem' }}>Identified Individual Potholes & Coordinates</div>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Hover any row to highlight its pothole</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.875rem' }}>Identified Individual Potholes & Coordinates</div>
+                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Hover any row to highlight · Filter by size to inspect little potholes</span>
+                </div>
+                <button className="btn btn-secondary btn-sm" onClick={exportImageCSV} style={{ fontSize: '0.75rem', gap: 5 }}>
+                  <FileSpreadsheet size={13} /> Export CSV
+                </button>
+              </div>
+
+              {/* Size Tier Filter Pills */}
+              <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+                {([
+                  { key: 'all', label: `All (${confidenceDetections.length})` },
+                  { key: 'Large', label: `Large (${confidenceDetections.filter(d => d.sizeCategory === 'Large').length})` },
+                  { key: 'Medium', label: `Medium (${confidenceDetections.filter(d => d.sizeCategory === 'Medium').length})` },
+                  { key: 'Small', label: `Little / Small (${confidenceDetections.filter(d => (d.sizeCategory || 'Small') === 'Small').length})` },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.key}
+                    onClick={() => setSizeFilter(tab.key)}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 6,
+                      border: '1px solid',
+                      borderColor: sizeFilter === tab.key ? 'var(--accent-blue)' : 'var(--border-subtle)',
+                      background: sizeFilter === tab.key ? 'var(--accent-blue-dim)' : 'transparent',
+                      color: sizeFilter === tab.key ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                      fontSize: '0.74rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
 
               {activeDetections.length === 0 ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-                  No detections meet the {(confidence * 100).toFixed(0)}% threshold. Lower the slider to see more detections.
+                  No detections match the current filters. Adjust confidence or size filter to inspect detections.
                 </div>
               ) : (
                 <div style={{ maxHeight: 280, overflowY: 'auto' }}>
@@ -948,7 +1155,7 @@ export const DetectionPage: React.FC = () => {
                     <thead>
                       <tr>
                         <th>Track ID</th>
-                        <th>Unique ID</th>
+                        <th>Size</th>
                         <th>Severity</th>
                         <th>Confidence</th>
                         <th>Risk Score</th>
@@ -968,7 +1175,11 @@ export const DetectionPage: React.FC = () => {
                           }}
                         >
                           <td><span className="mono" style={{ color: 'var(--accent-blue)', fontWeight: 700 }}>{d.trackingId || `TRK-${String(idx + 1).padStart(4, '0')}`}</span></td>
-                          <td><span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{d.id}</span></td>
+                          <td>
+                            <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 6px', borderRadius: 4, background: 'var(--bg-elevated)', color: d.sizeCategory === 'Small' ? '#38bdf8' : d.sizeCategory === 'Large' ? '#ef4444' : '#f59e0b' }}>
+                              {d.sizeCategory || 'Small'}
+                            </span>
+                          </td>
                           <td><span className={severityBadgeClass(d.severity)}>{d.severity}</span></td>
                           <td><strong>{(d.confidence * 100).toFixed(1)}%</strong></td>
                           <td><span style={{ fontWeight: 700, color: riskColor(d.riskScore) }}>{d.riskScore}</span></td>

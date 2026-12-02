@@ -39,6 +39,7 @@ OUTPUTS_DIR.mkdir(exist_ok=True)
 MODEL_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11_pothole.pt"
 SECONDARY_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11n_pothole_taha.pt"
 BACKUP_WEIGHTS_PATH = WEIGHTS_DIR / "pothole_best.pt"
+MEDIUM_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11m_pothole.pt"
 
 # ─── App setup ────────────────────────────────────────────────────────────────
 app = FastAPI(
@@ -62,12 +63,17 @@ app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
 ai_vision_model = None
 secondary_vision_model = None
 tertiary_vision_model = None
+medium_vision_model = None
 
 try:
     from ultralytics import YOLO
     if MODEL_WEIGHTS_PATH.exists():
         ai_vision_model = YOLO(str(MODEL_WEIGHTS_PATH))
         print(f"[INFO] Loaded Primary AI Vision Model: {MODEL_WEIGHTS_PATH.name}")
+
+    if MEDIUM_WEIGHTS_PATH.exists():
+        medium_vision_model = YOLO(str(MEDIUM_WEIGHTS_PATH))
+        print(f"[INFO] Loaded Medium High-Accuracy Vision Model: {MEDIUM_WEIGHTS_PATH.name}")
 
     if SECONDARY_WEIGHTS_PATH.exists():
         secondary_vision_model = YOLO(str(SECONDARY_WEIGHTS_PATH))
@@ -100,9 +106,22 @@ class DetectionResult(BaseModel):
     priority: str
     bbox: Optional[BBoxModel]
     area: Optional[int]
+    area_pct: Optional[float] = None
+    size_category: Optional[str] = None
     frame_number: Optional[int]
     timestamp: str
     is_demo: bool
+
+
+class RoadConditionSummary(BaseModel):
+    condition: str  # "Good" | "Moderate" | "Bad"
+    condition_label: str
+    pci_score: int
+    damage_coverage_pct: float
+    small_potholes: int
+    medium_potholes: int
+    large_potholes: int
+    summary: str
 
 
 class ImageAnalysisResponse(BaseModel):
@@ -112,6 +131,7 @@ class ImageAnalysisResponse(BaseModel):
     image_width: Optional[int] = None
     image_height: Optional[int] = None
     detections: List[DetectionResult]
+    road_condition: Optional[RoadConditionSummary] = None
     processed_image_url: Optional[str]
     processed_image_base64: Optional[str] = None
     analyzed_at: str
@@ -128,6 +148,7 @@ class VideoAnalysisResponse(BaseModel):
     total_detections: int
     unique_potholes: int
     detections: List[DetectionResult]
+    road_condition: Optional[RoadConditionSummary] = None
     processed_video_url: Optional[str] = None
     analyzed_at: str
     is_demo: bool
@@ -152,9 +173,12 @@ class StatsResponse(BaseModel):
     high_severity: int
     medium_severity: int
     low_severity: int
+    small_potholes: int = 0
     roads_requiring_attention: int
     videos_analyzed: int
     images_analyzed: int
+    overall_road_condition: str = "Good"
+    avg_pci_score: int = 100
     is_demo: bool
 
 
@@ -241,6 +265,107 @@ def risk_to_priority(risk_score: int) -> str:
     elif risk_score >= 44:
         return "Medium Priority"
     return "Low Priority"
+
+
+def classify_pothole_size(area: int, frame_area: int = 921600) -> str:
+    """Categorize individual pothole physical footprint into Small (little), Medium, or Large."""
+    area_pct = (area / max(frame_area, 1)) * 100.0
+    if area_pct >= 3.5:
+        return "Large"
+    elif area_pct >= 0.8:
+        return "Medium"
+    return "Small"
+
+
+def get_defect_size_metrics(area: int, frame_area: int = 921600) -> Dict[str, Any]:
+    """Compute normalized surface area percentage and size tier (Small / Medium / Large)."""
+    area_pct = round(max(0.01, (area / max(frame_area, 1)) * 100.0), 2)
+    return {
+        "area_pct": area_pct,
+        "size_category": classify_pothole_size(area, frame_area),
+    }
+
+
+def assess_road_condition(
+    detections: List[DetectionResult],
+    frame_area: int = 921600,
+    is_video: bool = False,
+    processed_frames: int = 1,
+) -> RoadConditionSummary:
+    """
+    Compute overall Road Surface Condition (Good / Moderate / Bad) and Pavement Condition Index (PCI 0-100)
+    from pothole density, severity mix, little pothole counts, and surface damage ratio.
+    """
+    total = len(detections)
+    high = sum(1 for d in detections if d.severity == "High")
+    med = sum(1 for d in detections if d.severity == "Medium")
+    low = sum(1 for d in detections if d.severity == "Low")
+
+    small_c = sum(1 for d in detections if (d.size_category or classify_pothole_size(d.area or 0, frame_area)) == "Small")
+    med_c = sum(1 for d in detections if (d.size_category or classify_pothole_size(d.area or 0, frame_area)) == "Medium")
+    large_c = sum(1 for d in detections if (d.size_category or classify_pothole_size(d.area or 0, frame_area)) == "Large")
+
+    if total == 0:
+        return RoadConditionSummary(
+            condition="Good",
+            condition_label="Good Condition",
+            pci_score=98,
+            damage_coverage_pct=0.0,
+            small_potholes=0,
+            medium_potholes=0,
+            large_potholes=0,
+            summary="No potholes or structural surface defects detected. Pavement surface appears smooth and intact.",
+        )
+
+    raw_area_sum = sum((d.area or 0) for d in detections)
+    if is_video:
+        segments = max(1.0, processed_frames / 150.0)
+        avg_area_pct = min(35.0, (raw_area_sum / max(frame_area * segments, 1.0)) * 100.0)
+        weighted_penalty = ((high * 16.0) + (med * 8.0) + (low * 3.0)) / segments
+        abs_high_penalty = min(24.0, high * 4.5)
+        area_penalty = min(22.0, avg_area_pct * 2.2)
+        pci = int(round(max(6, min(96, 100.0 - weighted_penalty - abs_high_penalty - area_penalty))))
+        damage_cov = round(avg_area_pct, 2)
+    else:
+        damage_cov = round(min(100.0, (raw_area_sum / max(frame_area, 1)) * 100.0), 2)
+        count_penalty = (high * 18.0) + (med * 9.0) + (low * 3.5)
+        area_penalty = min(28.0, damage_cov * 2.2)
+        pci = int(round(max(5, min(96, 100.0 - count_penalty - area_penalty))))
+
+    if pci >= 75 and high == 0:
+        condition = "Good"
+        condition_label = "Good Condition"
+        summary = (
+            f"Road surface is in good overall condition with {total} minor/isolated defect(s) "
+            f"({small_c} small pothole(s), {damage_cov:.1f}% surface impact)."
+        )
+    elif pci >= 45 and high <= 1:
+        pci = min(pci, 74)
+        condition = "Moderate"
+        condition_label = "Moderate Condition"
+        summary = (
+            f"Roadway is in moderate condition with {total} detected defect(s) "
+            f"({high} high, {med} medium, {low} small/low) across {damage_cov:.1f}% of the road view."
+        )
+    else:
+        pci = min(pci, 44)
+        condition = "Bad"
+        condition_label = "Bad Condition"
+        summary = (
+            f"Roadway is in bad condition with {total} pothole(s) "
+            f"({high} high-severity, {med} medium, {small_c} small pitting, {damage_cov:.1f}% affected area)."
+        )
+
+    return RoadConditionSummary(
+        condition=condition,
+        condition_label=condition_label,
+        pci_score=pci,
+        damage_coverage_pct=damage_cov,
+        small_potholes=small_c,
+        medium_potholes=med_c,
+        large_potholes=large_c,
+        summary=summary,
+    )
 
 
 def fuse_frame_defect_boxes(raw_candidates, img_w, img_h):
@@ -377,7 +502,7 @@ def refine_pothole_boxes(raw_boxes, img_w, img_h, conf_min: float = 0.20):
 
         if area > img_area * 0.50:
             continue
-        if bw < 10 or bh < 10:
+        if bw < 6 or bh < 6 or area < 48:
             continue
         if conf < conf_min:
             continue
@@ -471,16 +596,27 @@ def get_stats():
     high = sum(1 for d in STORED_DETECTIONS if d.get("severity") == "High")
     medium = sum(1 for d in STORED_DETECTIONS if d.get("severity") == "Medium")
     low = sum(1 for d in STORED_DETECTIONS if d.get("severity") == "Low")
+    small_p = sum(1 for d in STORED_DETECTIONS if d.get("size_category") == "Small")
     roads_unique = len(STORED_SOURCES)
+
+    if STORED_SOURCES:
+        avg_pci = int(round(sum(int(s.get("pci_score", 70)) for s in STORED_SOURCES) / len(STORED_SOURCES)))
+        overall_cond = "Good" if avg_pci >= 75 else ("Moderate" if avg_pci >= 45 else "Bad")
+    else:
+        avg_pci = 100
+        overall_cond = "Good"
 
     return StatsResponse(
         total_unique_potholes=total,
         high_severity=high,
         medium_severity=medium,
         low_severity=low,
+        small_potholes=small_p,
         roads_requiring_attention=roads_unique,
         videos_analyzed=ANALYSIS_LOG["videos_analyzed"],
         images_analyzed=ANALYSIS_LOG["images_analyzed"],
+        overall_road_condition=overall_cond,
+        avg_pci_score=avg_pci,
         is_demo=False,
     )
 
@@ -596,6 +732,19 @@ def get_sources():
     return {"sources": STORED_SOURCES, "total": len(STORED_SOURCES)}
 
 
+@app.patch("/analytics/sources/{source_id}/location")
+def update_source_location(source_id: str, payload: Dict[str, Any] = Body(...)):
+    """Attach or update road corridor label & GPS coordinates for an analyzed source."""
+    for s in STORED_SOURCES:
+        if s.get("id") == source_id:
+            if "road_label" in payload:
+                s["road_label"] = str(payload["road_label"]).strip()
+            if "lat" in payload and "lng" in payload:
+                s["location"] = {"lat": float(payload["lat"]), "lng": float(payload["lng"])}
+            return {"success": True, "source": s}
+    raise HTTPException(404, "Road source not found.")
+
+
 @app.post("/analytics/reset")
 def reset_analytics():
     """Clear all stored detections, sources, and reset analysis activity counters."""
@@ -674,8 +823,8 @@ async def detect_image(
             raw_boxes = []
             p_conf = min(0.08, conf_threshold)
 
-            # Adaptive scales: dynamically scale based on image dimensions
-            scales = [480, 640] if max(w, h) < 600 else [640, 896]
+            # Adaptive scales: dynamically scale based on image dimensions (includes high-res pass for small potholes)
+            scales = [480, 768, 960] if max(w, h) < 600 else [640, 896, 1024]
 
             # 1. Multi-Scale Passes on Original Image
             for sz in scales:
@@ -692,8 +841,22 @@ async def detect_image(
                 except Exception as e:
                     print(f"[WARNING] Primary scale {sz} notice: {e}")
 
-                # Secondary Multi-Scale Model Pass (YOLO11n Taha)
-                if secondary_vision_model is not None:
+                # Medium High-Accuracy Model Pass (skip top scale on CPU to stay fast)
+                if medium_vision_model is not None and sz in scales[:2]:
+                    try:
+                        rm = medium_vision_model.predict(
+                            str(save_path),
+                            conf=p_conf,
+                            imgsz=sz,
+                            verbose=False
+                        )[0]
+                        for box in rm.boxes:
+                            raw_boxes.append(box.xyxy[0].tolist() + [float(box.conf[0])])
+                    except Exception as e:
+                        print(f"[WARNING] Medium model scale {sz} notice: {e}")
+
+                # Secondary Multi-Scale Model Pass (YOLO11n Taha - class 0 Pothole only)
+                if secondary_vision_model is not None and sz in scales[:2]:
                     try:
                         r2 = secondary_vision_model.predict(
                             str(save_path),
@@ -708,7 +871,7 @@ async def detect_image(
                         print(f"[WARNING] Secondary scale {sz} notice: {e}")
 
                 # Tertiary Rough Asphalt Specialist Model Pass (Pothole)
-                if tertiary_vision_model is not None:
+                if tertiary_vision_model is not None and sz in scales[:2]:
                     try:
                         r3 = tertiary_vision_model.predict(
                             str(save_path),
@@ -720,6 +883,33 @@ async def detect_image(
                             raw_boxes.append(box.xyxy[0].tolist() + [float(box.conf[0])])
                     except Exception as e:
                         print(f"[WARNING] Tertiary scale {sz} notice: {e}")
+
+            # 1b. 2x2 Overlapping Quadrant Tile Pass for detecting little / distant potholes
+            if max(w, h) >= 420:
+                try:
+                    overlap_x = int(w * 0.12)
+                    overlap_y = int(h * 0.12)
+                    mid_x, mid_y = w // 2, h // 2
+                    tile_rects = [
+                        (0, 0, min(w, mid_x + overlap_x), min(h, mid_y + overlap_y)),
+                        (max(0, mid_x - overlap_x), 0, w, min(h, mid_y + overlap_y)),
+                        (0, max(0, mid_y - overlap_y), min(w, mid_x + overlap_x), h),
+                        (max(0, mid_x - overlap_x), max(0, mid_y - overlap_y), w, h),
+                    ]
+                    tile_conf = max(p_conf, 0.16)
+                    for tx1, ty1, tx2, ty2 in tile_rects:
+                        crop = img[ty1:ty2, tx1:tx2]
+                        if crop.size == 0:
+                            continue
+                        tr = ai_vision_model.predict(crop, conf=tile_conf, imgsz=640, verbose=False)[0]
+                        for box in tr.boxes:
+                            bx1, by1, bx2, by2 = box.xyxy[0].tolist()
+                            cf = float(box.conf[0])
+                            # Focus tile detections on small/medium potholes so large split potholes don't fragment
+                            if (bx2 - bx1) < (tx2 - tx1) * 0.85 and (by2 - by1) < (ty2 - ty1) * 0.85:
+                                raw_boxes.append([bx1 + tx1, by1 + ty1, bx2 + tx1, by2 + ty1, cf])
+                except Exception as e:
+                    print(f"[WARNING] Tile pass notice: {e}")
 
             # 2. Contrast-Boosted Pass (CLAHE) for low-contrast grey road cavities
             try:
@@ -755,6 +945,7 @@ async def detect_image(
                 area = int((x2 - x1) * (y2 - y1))
                 severity = estimate_severity(area, conf_val, w * h)
                 risk = calculate_risk_score(severity, conf_val, area, w * h)
+                size_meta = get_defect_size_metrics(area, w * h)
                 color = (40, 40, 239) if severity == "High" else ((11, 158, 245) if severity == "Medium" else (94, 197, 34))
                 label = f"#{i+1} {int(conf_val*100)}%"
                 draw_hud_box(annotated_img, int(x1), int(y1), int(x2), int(y2), color, label)
@@ -773,6 +964,8 @@ async def detect_image(
                     priority=risk_to_priority(risk),
                     bbox=BBoxModel(x1=round(x1, 1), y1=round(y1, 1), x2=round(x2, 1), y2=round(y2, 1)),
                     area=area,
+                    area_pct=size_meta["area_pct"],
+                    size_category=size_meta["size_category"],
                     frame_number=None,
                     timestamp=datetime.utcnow().isoformat() + "Z",
                     is_demo=False,
@@ -790,6 +983,8 @@ async def detect_image(
                     "priority": risk_to_priority(risk),
                     "bbox": {"x1": round(x1, 1), "y1": round(y1, 1), "x2": round(x2, 1), "y2": round(y2, 1)},
                     "area": area,
+                    "area_pct": size_meta["area_pct"],
+                    "size_category": size_meta["size_category"],
                     "frame_number": None,
                     "timestamp": datetime.utcnow().isoformat() + "Z",
                     "status": "Pending Review",
@@ -797,29 +992,31 @@ async def detect_image(
                 })
 
             ANALYSIS_LOG["images_analyzed"] += 1
+            road_cond = assess_road_condition(detections, frame_area=w * h, is_video=False)
 
             # Update STORED_SOURCES dynamically with this real file
             src_existing = next((s for s in STORED_SOURCES if s["name"] == file.filename), None)
+            src_payload = {
+                "unique_potholes": len(detections),
+                "high": sum(1 for d in detections if d.severity == "High"),
+                "medium": sum(1 for d in detections if d.severity == "Medium"),
+                "low": sum(1 for d in detections if d.severity == "Low"),
+                "small_potholes": road_cond.small_potholes,
+                "risk_score": max([d.risk_score for d in detections], default=15),
+                "risk_level": "High" if any(d.severity == "High" for d in detections) else ("Medium" if any(d.severity == "Medium" for d in detections) else "Low"),
+                "road_condition": road_cond.condition,
+                "pci_score": road_cond.pci_score,
+                "damage_coverage_pct": road_cond.damage_coverage_pct,
+                "last_analyzed": datetime.utcnow().isoformat() + "Z",
+            }
             if src_existing:
-                src_existing["unique_potholes"] = len(detections)
-                src_existing["high"] = sum(1 for d in detections if d.severity == "High")
-                src_existing["medium"] = sum(1 for d in detections if d.severity == "Medium")
-                src_existing["low"] = sum(1 for d in detections if d.severity == "Low")
-                src_existing["risk_score"] = max([d.risk_score for d in detections], default=50)
-                src_existing["risk_level"] = "High" if any(d.severity == "High" for d in detections) else ("Medium" if any(d.severity == "Medium" for d in detections) else "Low")
-                src_existing["last_analyzed"] = datetime.utcnow().isoformat() + "Z"
+                src_existing.update(src_payload)
             else:
                 STORED_SOURCES.insert(0, {
                     "id": f"SRC-{str(len(STORED_SOURCES)+1).zfill(3)}",
                     "name": file.filename,
                     "type": "image",
-                    "unique_potholes": len(detections),
-                    "high": sum(1 for d in detections if d.severity == "High"),
-                    "medium": sum(1 for d in detections if d.severity == "Medium"),
-                    "low": sum(1 for d in detections if d.severity == "Low"),
-                    "risk_score": max([d.risk_score for d in detections], default=50),
-                    "risk_level": "High" if any(d.severity == "High" for d in detections) else ("Medium" if any(d.severity == "Medium" for d in detections) else "Low"),
-                    "last_analyzed": datetime.utcnow().isoformat() + "Z",
+                    **src_payload,
                 })
 
         except Exception as e:
@@ -832,6 +1029,7 @@ async def detect_image(
         b64_str = f"data:image/jpeg;base64,{base64.b64encode(buf).decode('utf-8')}"
     else:
         b64_str = None
+        road_cond = assess_road_condition(detections, frame_area=921600, is_video=False)
 
     return ImageAnalysisResponse(
         analysis_id=analysis_id,
@@ -840,11 +1038,12 @@ async def detect_image(
         image_width=w if annotated_img is not None else None,
         image_height=h if annotated_img is not None else None,
         detections=detections,
+        road_condition=road_cond,
         processed_image_url=f"/api/outputs/{output_filename}" if annotated_img is not None else None,
         processed_image_base64=b64_str,
         analyzed_at=datetime.utcnow().isoformat() + "Z",
         is_demo=False,
-        engine="PotholeIQ YOLO11 Neural Network (Active)",
+        engine="PotholeIQ YOLO11 Multi-Scale Neural Network (Active)",
     )
 
 
@@ -898,8 +1097,8 @@ async def detect_video(
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(raw_output_path), fourcc, out_fps, (width, height))
 
-    # Select best model for automotive road video tracking
-    track_model = secondary_vision_model if secondary_vision_model is not None else ai_vision_model
+    # Select primary fast high-recall pothole model for road video tracking
+    track_model = ai_vision_model if ai_vision_model is not None else (medium_vision_model or secondary_vision_model)
 
     # ByteTrack config
     custom_tracker_yaml = BASE_DIR / "pothole_bytetrack.yaml"
@@ -940,11 +1139,14 @@ async def detect_video(
                     res_boxes = track_results[0].boxes
                     boxes_xyxy = res_boxes.xyxy.cpu().tolist() if len(res_boxes) > 0 else []
                     confs = res_boxes.conf.cpu().tolist() if len(res_boxes) > 0 else []
+                    clss = res_boxes.cls.int().cpu().tolist() if res_boxes.cls is not None and len(res_boxes) > 0 else [0] * len(boxes_xyxy)
                     t_ids = res_boxes.id.int().cpu().tolist() if res_boxes.id is not None else [None] * len(boxes_xyxy)
 
-                    # 1. Filter raw detections (curb filter, noise, bounds)
+                    # 1. Filter raw detections (class filter, curb filter, small-pothole support)
                     raw_cands = []
                     for b_idx in range(len(boxes_xyxy)):
+                        if b_idx < len(clss) and int(clss[b_idx]) != 0:
+                            continue
                         bx1, by1, bx2, by2 = boxes_xyxy[b_idx]
                         cf = float(confs[b_idx])
                         tid = t_ids[b_idx] if b_idx < len(t_ids) else None
@@ -954,7 +1156,8 @@ async def detect_video(
                         # Avoid excessive vertical curb artifact (bh / bw > 3.2)
                         if bh / max(bw, 1.0) > 3.2:
                             continue
-                        if bw < 10 or bh < 10:
+                        # Allow foreshortened little potholes (>= 6px height/width and >= 48 px² area)
+                        if bw < 6 or bh < 6 or (bw * bh) < 48:
                             continue
                         raw_cands.append((bx1, by1, bx2, by2, cf, tid))
 
@@ -1134,12 +1337,7 @@ async def detect_video(
                 k["occurrences"] += info["occurrences"]
                 k["first_frame"] = min(k["first_frame"], info["first_frame"])
                 k["last_frame"] = max(k["last_frame"], info["last_frame"])
-                k["bbox"] = [
-                    min(kb[0], b[0]),
-                    min(kb[1], b[1]),
-                    max(kb[2], b[2]),
-                    max(kb[3], b[3]),
-                ]
+                # Keep higher-confidence peak-clarity box without inflating spatial bounds
                 k["area"] = int((k["bbox"][2] - k["bbox"][0]) * (k["bbox"][3] - k["bbox"][1]))
                 k["severity"] = estimate_severity(k["area"], k["max_conf"], frame_area)
                 k["risk_score"] = calculate_risk_score(k["severity"], k["max_conf"], k["area"], frame_area)
@@ -1157,6 +1355,7 @@ async def detect_video(
     for idx, info in enumerate(deduped_tracks):
         tid = info["tid"]
         b = info["bbox"]
+        size_meta = get_defect_size_metrics(info["area"], frame_area)
         det_obj = DetectionResult(
             id=f"PTH-{str(idx+1).zfill(4)}",
             tracking_id=f"TRK-{str(tid).zfill(4)}",
@@ -1166,6 +1365,8 @@ async def detect_video(
             priority=info["priority"],
             bbox=BBoxModel(x1=round(b[0], 1), y1=round(b[1], 1), x2=round(b[2], 1), y2=round(b[3], 1)),
             area=info["area"],
+            area_pct=size_meta["area_pct"],
+            size_category=size_meta["size_category"],
             frame_number=info["first_frame"],
             timestamp=datetime.utcnow().isoformat() + "Z",
             is_demo=False,
@@ -1181,6 +1382,8 @@ async def detect_video(
             "priority": det_obj.priority,
             "bbox": {"x1": det_obj.bbox.x1, "y1": det_obj.bbox.y1, "x2": det_obj.bbox.x2, "y2": det_obj.bbox.y2},
             "area": det_obj.area,
+            "area_pct": det_obj.area_pct,
+            "size_category": det_obj.size_category,
             "frame_number": det_obj.frame_number,
             "timestamp": det_obj.timestamp,
             "status": "Pending Review",
@@ -1189,28 +1392,30 @@ async def detect_video(
 
     ANALYSIS_LOG["videos_analyzed"] += 1
     unique_potholes = len(detections)
+    road_cond = assess_road_condition(detections, frame_area=frame_area, is_video=True, processed_frames=max(1, frame_number))
 
     src_existing = next((s for s in STORED_SOURCES if s["name"] == file.filename), None)
+    src_payload = {
+        "unique_potholes": unique_potholes,
+        "high": sum(1 for d in detections if d.severity == "High"),
+        "medium": sum(1 for d in detections if d.severity == "Medium"),
+        "low": sum(1 for d in detections if d.severity == "Low"),
+        "small_potholes": road_cond.small_potholes,
+        "risk_score": max([d.risk_score for d in detections], default=15),
+        "risk_level": "High" if any(d.severity == "High" for d in detections) else ("Medium" if any(d.severity == "Medium" for d in detections) else "Low"),
+        "road_condition": road_cond.condition,
+        "pci_score": road_cond.pci_score,
+        "damage_coverage_pct": road_cond.damage_coverage_pct,
+        "last_analyzed": datetime.utcnow().isoformat() + "Z",
+    }
     if src_existing:
-        src_existing["unique_potholes"] = unique_potholes
-        src_existing["high"] = sum(1 for d in detections if d.severity == "High")
-        src_existing["medium"] = sum(1 for d in detections if d.severity == "Medium")
-        src_existing["low"] = sum(1 for d in detections if d.severity == "Low")
-        src_existing["risk_score"] = max([d.risk_score for d in detections], default=30)
-        src_existing["risk_level"] = "High" if any(d.severity == "High" for d in detections) else ("Medium" if any(d.severity == "Medium" for d in detections) else "Low")
-        src_existing["last_analyzed"] = datetime.utcnow().isoformat() + "Z"
+        src_existing.update(src_payload)
     else:
         STORED_SOURCES.insert(0, {
             "id": f"SRC-{str(len(STORED_SOURCES)+1).zfill(3)}",
             "name": file.filename,
             "type": "video",
-            "unique_potholes": unique_potholes,
-            "high": sum(1 for d in detections if d.severity == "High"),
-            "medium": sum(1 for d in detections if d.severity == "Medium"),
-            "low": sum(1 for d in detections if d.severity == "Low"),
-            "risk_score": max([d.risk_score for d in detections], default=30),
-            "risk_level": "High" if any(d.severity == "High" for d in detections) else ("Medium" if any(d.severity == "Medium" for d in detections) else "Low"),
-            "last_analyzed": datetime.utcnow().isoformat() + "Z",
+            **src_payload,
         })
 
     return VideoAnalysisResponse(
@@ -1222,6 +1427,7 @@ async def detect_video(
         total_detections=total_frame_detections,
         unique_potholes=unique_potholes,
         detections=detections,
+        road_condition=road_cond,
         processed_video_url=f"/api/outputs/{final_video_file.name}",
         analyzed_at=datetime.utcnow().isoformat() + "Z",
         is_demo=False,
