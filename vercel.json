@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://pothole-detection-api.onrender.com/$1"
+      "destination": "https://pothole-detection-api-vsgm.onrender.com/$1"
     },
     {
       "source": "/(.*)",
