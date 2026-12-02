@@ -46,6 +46,7 @@ LOW_MEMORY_MODE = (
 MAX_VIDEO_FRAMES = int(os.getenv("MAX_VIDEO_FRAMES", "450" if LOW_MEMORY_MODE else "1200"))
 
 MODEL_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11_pothole.pt"
+VEHICLE_GUARD_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11n.pt"
 SECONDARY_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11n_pothole_taha.pt"
 BACKUP_WEIGHTS_PATH = WEIGHTS_DIR / "pothole_best.pt"
 MEDIUM_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11m_pothole.pt"
@@ -80,6 +81,7 @@ app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
 
 # ─── Load Deep Neural Vision Models ───────────────────────────────────────────
 ai_vision_model = None
+vehicle_guard_model = None
 secondary_vision_model = None
 tertiary_vision_model = None
 medium_vision_model = None
@@ -97,6 +99,10 @@ try:
     if MODEL_WEIGHTS_PATH.exists():
         ai_vision_model = YOLO(str(MODEL_WEIGHTS_PATH))
         print(f"[INFO] Loaded Primary AI Vision Model: {MODEL_WEIGHTS_PATH.name} (LowMem={LOW_MEMORY_MODE})")
+
+    if VEHICLE_GUARD_WEIGHTS_PATH.exists():
+        vehicle_guard_model = YOLO(str(VEHICLE_GUARD_WEIGHTS_PATH))
+        print(f"[INFO] Loaded Vehicle/Rider Guard Model: {VEHICLE_GUARD_WEIGHTS_PATH.name}")
 
     if not LOW_MEMORY_MODE:
         if MEDIUM_WEIGHTS_PATH.exists():
@@ -396,6 +402,83 @@ def assess_road_condition(
         large_potholes=large_c,
         summary=summary,
     )
+
+
+def detect_scene_context(frame: np.ndarray) -> tuple:
+    """
+    Analyze camera perspective (forward dashcam street scene vs downward road close-up)
+    and detect vehicles/pedestrians so sky, buildings, cars, and motorcycles are never
+    falsely labeled as potholes.
+    Returns (is_dashcam, road_y0, vehicle_boxes).
+    """
+    h, w = frame.shape[:2]
+    vehicle_boxes: List[tuple] = []
+
+    if vehicle_guard_model is not None:
+        try:
+            vc_res = vehicle_guard_model.predict(
+                frame,
+                conf=0.25,
+                imgsz=320,
+                classes=[0, 1, 2, 3, 5, 7],  # person, bicycle, car, motorcycle, bus, truck
+                verbose=False,
+            )[0]
+            if vc_res.boxes is not None and len(vc_res.boxes) > 0:
+                for b in vc_res.boxes:
+                    vx1, vy1, vx2, vy2 = b.xyxy[0].tolist()
+                    vehicle_boxes.append((vx1, vy1, vx2, vy2))
+        except Exception:
+            pass
+
+    # Check top 30% for bright sky/open-horizon characteristics
+    top_strip = frame[:max(1, int(h * 0.30)), :]
+    hsv = cv2.cvtColor(top_strip, cv2.COLOR_BGR2HSV)
+    sky_bright = float(((hsv[:, :, 2] > 160) & (hsv[:, :, 1] < 95)).mean())
+
+    is_dashcam = (sky_bright >= 0.34) or (len(vehicle_boxes) >= 2)
+    road_y0 = int(h * 0.48) if is_dashcam else 0
+    return is_dashcam, road_y0, vehicle_boxes
+
+
+def is_valid_road_pothole(
+    bx1: float,
+    by1: float,
+    bx2: float,
+    by2: float,
+    w: int,
+    h: int,
+    road_y0: int,
+    vehicle_boxes: List[tuple],
+    is_dashcam: bool,
+) -> bool:
+    """Filter out non-road artifacts: sky/buildings above horizon, vehicles/riders, and invalid shapes."""
+    bw = bx2 - bx1
+    bh = by2 - by1
+    area = bw * bh
+    if bw < 6 or bh < 6 or area < 48:
+        return False
+
+    max_aspect = 1.9 if is_dashcam else 3.2
+    if bh / max(bw, 1.0) > max_aspect:
+        return False
+
+    if is_dashcam and area > (w * h * 0.35):
+        return False
+
+    cx = (bx1 + bx2) * 0.5
+    cy = (by1 + by2) * 0.5
+
+    if is_dashcam and cy < road_y0:
+        return False
+
+    for vx1, vy1, vx2, vy2 in vehicle_boxes:
+        if vx1 <= cx <= vx2 and vy1 <= cy <= vy2:
+            return False
+        inter = max(0.0, min(bx2, vx2) - max(bx1, vx1)) * max(0.0, min(by2, vy2) - max(by1, vy1))
+        if inter / max(area, 1.0) >= 0.38:
+            return False
+
+    return True
 
 
 def fuse_frame_defect_boxes(raw_candidates, img_w, img_h):
@@ -976,7 +1059,14 @@ async def detect_image(
                 print(f"[WARNING] CLAHE inference notice: {e}")
 
             # 3. Precision Adaptive Defect Fusion (ADF) & Containment Deduplication
-            final_boxes = refine_pothole_boxes(raw_boxes, w, h, conf_min=conf_threshold)
+            refined_boxes = refine_pothole_boxes(raw_boxes, w, h, conf_min=conf_threshold)
+
+            # Exclude sky/buildings and vehicles/motorcycles on street scenes
+            is_dashcam_img, img_road_y0, img_vehicles = detect_scene_context(img)
+            final_boxes = [
+                b for b in refined_boxes
+                if is_valid_road_pothole(b[0], b[1], b[2], b[3], w, h, img_road_y0, img_vehicles, is_dashcam_img)
+            ]
 
             for i, (x1, y1, x2, y2, conf_val) in enumerate(final_boxes):
                 area = int((x2 - x1) * (y2 - y1))
@@ -1117,9 +1207,9 @@ def _run_video_analysis_job(
     if orig_w <= 0 or orig_h <= 0:
         orig_w, orig_h = 640, 480
 
-    # Downscale oversized HD/4K frames in Low-Memory cloud mode to avoid OOM & speed up CPU inference
-    if LOW_MEMORY_MODE and max(orig_w, orig_h) > 640:
-        scale_ratio = 640.0 / float(max(orig_w, orig_h))
+    # Downscale oversized HD/4K frames in Low-Memory cloud mode while preserving road asphalt clarity
+    if LOW_MEMORY_MODE and max(orig_w, orig_h) > 854:
+        scale_ratio = 854.0 / float(max(orig_w, orig_h))
         width = max(2, (int(orig_w * scale_ratio) // 2) * 2)
         height = max(2, (int(orig_h * scale_ratio) // 2) * 2)
     else:
@@ -1128,7 +1218,7 @@ def _run_video_analysis_job(
 
     # Smart frame stride on 0.1-vCPU cloud instances so full video finishes rapidly
     if LOW_MEMORY_MODE:
-        frame_stride = 3 if total_frames > 220 else (2 if total_frames > 90 else 1)
+        frame_stride = 2 if total_frames > 160 else 1
     else:
         frame_stride = 1
     effective_in_fps = in_fps / float(frame_stride)
@@ -1143,7 +1233,9 @@ def _run_video_analysis_job(
     track_model = ai_vision_model if ai_vision_model is not None else (medium_vision_model or secondary_vision_model)
     custom_tracker_yaml = BASE_DIR / "pothole_bytetrack.yaml"
     tracker_config = str(custom_tracker_yaml) if custom_tracker_yaml.exists() else "bytetrack.yaml"
-    infer_imgsz = 416 if LOW_MEMORY_MODE else 768
+    infer_imgsz = 480 if LOW_MEMORY_MODE else 768
+    roi_imgsz = 512 if LOW_MEMORY_MODE else 640
+    zoom_imgsz = 448 if LOW_MEMORY_MODE else 640
 
     tracked_potholes: Dict[int, Dict[str, Any]] = {}
     active_recent_tracks: Dict[int, List[float]] = {}
@@ -1174,54 +1266,96 @@ def _run_video_analysis_job(
 
         if track_model is not None:
             try:
-                track_results = None
-                if use_bytetrack:
-                    try:
-                        track_results = track_model.track(
+                is_dashcam, road_y0, vehicle_boxes = detect_scene_context(frame)
+                raw_cands = []
+
+                if is_dashcam:
+                    # Forward dashcam mode: scan asphalt road ROI + center-lane zoom crop
+                    dash_conf = max(0.14, conf_val - 0.04)
+                    road_crop = frame[road_y0:, :]
+                    if road_crop.size > 0:
+                        r_roi = track_model.predict(
+                            road_crop,
+                            conf=dash_conf,
+                            imgsz=roi_imgsz,
+                            verbose=False,
+                        )[0]
+                        if r_roi.boxes is not None:
+                            for b in r_roi.boxes:
+                                if int(b.cls[0]) != 0:
+                                    continue
+                                bx1, by1, bx2, by2 = b.xyxy[0].tolist()
+                                cf = float(b.conf[0])
+                                raw_cands.append((bx1, by1 + road_y0, bx2, by2 + road_y0, cf, None))
+
+                    # Center-lane zoom pass catches small & distant road potholes
+                    zx0 = int(width * 0.16)
+                    zx1 = int(width * 0.84)
+                    zy0 = max(road_y0, int(height * 0.56))
+                    zoom_crop = frame[zy0:, zx0:zx1]
+                    if zoom_crop.size > 0:
+                        r_zoom = track_model.predict(
+                            zoom_crop,
+                            conf=max(0.15, conf_val - 0.03),
+                            imgsz=zoom_imgsz,
+                            verbose=False,
+                        )[0]
+                        if r_zoom.boxes is not None:
+                            for b in r_zoom.boxes:
+                                if int(b.cls[0]) != 0:
+                                    continue
+                                bx1, by1, bx2, by2 = b.xyxy[0].tolist()
+                                cf = float(b.conf[0])
+                                raw_cands.append((bx1 + zx0, by1 + zy0, bx2 + zx0, by2 + zy0, cf, None))
+                else:
+                    # Downward road surface mode: track across full asphalt view
+                    track_results = None
+                    if use_bytetrack:
+                        try:
+                            track_results = track_model.track(
+                                frame,
+                                conf=conf_val,
+                                imgsz=infer_imgsz,
+                                tracker=tracker_config,
+                                persist=True,
+                                verbose=False
+                            )
+                        except Exception as bt_err:
+                            print(f"[WARNING] ByteTrack unavailable ({bt_err}); switching to IoU spatial tracker.")
+                            use_bytetrack = False
+                            track_results = None
+
+                    if track_results is None:
+                        track_results = track_model.predict(
                             frame,
                             conf=conf_val,
                             imgsz=infer_imgsz,
-                            tracker=tracker_config,
-                            persist=True,
                             verbose=False
                         )
-                    except Exception as bt_err:
-                        print(f"[WARNING] ByteTrack unavailable ({bt_err}); switching to IoU spatial tracker.")
-                        use_bytetrack = False
-                        track_results = None
 
-                if track_results is None:
-                    track_results = track_model.predict(
-                        frame,
-                        conf=conf_val,
-                        imgsz=infer_imgsz,
-                        verbose=False
-                    )
+                    if track_results and len(track_results) > 0 and track_results[0].boxes is not None:
+                        res_boxes = track_results[0].boxes
+                        boxes_xyxy = res_boxes.xyxy.cpu().tolist() if len(res_boxes) > 0 else []
+                        confs = res_boxes.conf.cpu().tolist() if len(res_boxes) > 0 else []
+                        clss = res_boxes.cls.int().cpu().tolist() if res_boxes.cls is not None and len(res_boxes) > 0 else [0] * len(boxes_xyxy)
+                        t_ids = res_boxes.id.int().cpu().tolist() if res_boxes.id is not None else [None] * len(boxes_xyxy)
 
-                if track_results and len(track_results) > 0 and track_results[0].boxes is not None:
-                    res_boxes = track_results[0].boxes
-                    boxes_xyxy = res_boxes.xyxy.cpu().tolist() if len(res_boxes) > 0 else []
-                    confs = res_boxes.conf.cpu().tolist() if len(res_boxes) > 0 else []
-                    clss = res_boxes.cls.int().cpu().tolist() if res_boxes.cls is not None and len(res_boxes) > 0 else [0] * len(boxes_xyxy)
-                    t_ids = res_boxes.id.int().cpu().tolist() if res_boxes.id is not None else [None] * len(boxes_xyxy)
+                        for b_idx in range(len(boxes_xyxy)):
+                            if b_idx < len(clss) and int(clss[b_idx]) != 0:
+                                continue
+                            bx1, by1, bx2, by2 = boxes_xyxy[b_idx]
+                            cf = float(confs[b_idx])
+                            tid = t_ids[b_idx] if b_idx < len(t_ids) else None
+                            raw_cands.append((bx1, by1, bx2, by2, cf, tid))
 
-                    raw_cands = []
-                    for b_idx in range(len(boxes_xyxy)):
-                        if b_idx < len(clss) and int(clss[b_idx]) != 0:
-                            continue
-                        bx1, by1, bx2, by2 = boxes_xyxy[b_idx]
-                        cf = float(confs[b_idx])
-                        tid = t_ids[b_idx] if b_idx < len(t_ids) else None
+                # Filter out sky, buildings, vehicles, motorcycles, and invalid shapes
+                valid_cands = [
+                    c for c in raw_cands
+                    if is_valid_road_pothole(c[0], c[1], c[2], c[3], width, height, road_y0, vehicle_boxes, is_dashcam)
+                ]
 
-                        bw = bx2 - bx1
-                        bh = by2 - by1
-                        if bh / max(bw, 1.0) > 3.2:
-                            continue
-                        if bw < 6 or bh < 6 or (bw * bh) < 48:
-                            continue
-                        raw_cands.append((bx1, by1, bx2, by2, cf, tid))
-
-                    fused_cands = fuse_frame_defect_boxes(raw_cands, width, height)
+                if valid_cands:
+                    fused_cands = fuse_frame_defect_boxes(valid_cands, width, height)
                     frame_area = width * height
                     frame_used_ids = set()
 
@@ -1233,19 +1367,20 @@ def _run_video_analysis_job(
                         if cand_tid is not None and cand_tid not in frame_used_ids:
                             final_tid = cand_tid
                         else:
-                            # Spatial IoU/distance match against recently tracked potholes
+                            # Motion-aware spatial IoU/distance match against recently tracked potholes
                             matched_tid = None
                             best_score = 0.0
                             cx_b = (bx1 + bx2) * 0.5
                             cy_b = (by1 + by2) * 0.5
                             for r_tid, (rx1, ry1, rx2, ry2, r_frame) in active_recent_tracks.items():
-                                if r_tid in frame_used_ids or (frame_number - r_frame) > 15:
+                                if r_tid in frame_used_ids or (frame_number - r_frame) > 12:
                                     continue
                                 inter = max(0.0, min(bx2, rx2) - max(bx1, rx1)) * max(0.0, min(by2, ry2) - max(by1, ry1))
                                 r_area = max(1.0, (rx2 - rx1) * (ry2 - ry1))
                                 iou_val = inter / max(1.0, b_area + r_area - inter)
                                 dist = math.hypot(cx_b - (rx1 + rx2) * 0.5, cy_b - (ry1 + ry2) * 0.5)
-                                if iou_val >= 0.22 or dist <= max(bw, bh) * 0.85:
+                                max_shift = max(bw, bh, 42.0) * 1.35
+                                if iou_val >= 0.16 or dist <= max_shift:
                                     score = iou_val + max(0.0, 1.0 - dist / max(width, 1))
                                     if score > best_score:
                                         best_score = score
@@ -1539,6 +1674,11 @@ def _background_video_worker(
         VIDEO_JOBS[job_id]["progress"] = 100
         VIDEO_JOBS[job_id]["stage"] = "Analysis complete!"
         VIDEO_JOBS[job_id]["result"] = resp.model_dump()
+        if LOW_MEMORY_MODE and len(VIDEO_JOBS) > 15:
+            oldest_keys = list(VIDEO_JOBS.keys())[:-15]
+            for old_k in oldest_keys:
+                VIDEO_JOBS.pop(old_k, None)
+        gc.collect()
     except Exception as e:
         print(f"[ERROR] Video background job {job_id} failed: {e}")
         if job_id in VIDEO_JOBS:

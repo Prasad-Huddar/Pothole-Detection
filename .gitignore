@@ -80,9 +80,10 @@ venv.bak/
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# Large model files (keep lightweight primary weights for cloud deploy)
+# Large model files (keep lightweight primary & vehicle-guard weights for cloud deploy)
 *.pt
 !backend/weights/yolo11_pothole.pt
+!backend/weights/yolo11n.pt
 *.pth
 *.ckpt
 
