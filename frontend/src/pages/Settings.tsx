@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Settings as SettingsIcon, Save, CheckCircle2, RefreshCw, Server, Eye, Sliders, FileText } from 'lucide-react';
+import { API_BASE_URL, systemApi } from '../services/api';
 
 interface SettingsState {
   confidenceThreshold: number;
@@ -17,13 +18,31 @@ const defaults: SettingsState = {
   maxVideoLength: 120,
   autoSaveResults: false,
   exportFormat: 'csv',
-  apiBaseUrl: 'http://localhost:8000',
+  apiBaseUrl: API_BASE_URL,
   showDemoNotice: true,
 };
 
 export const Settings: React.FC = () => {
   const [settings, setSettings] = useState<SettingsState>(defaults);
   const [saved, setSaved] = useState(false);
+  const [connOnline, setConnOnline] = useState<boolean | null>(null);
+  const [checkingConn, setCheckingConn] = useState(false);
+
+  const testConnection = async () => {
+    setCheckingConn(true);
+    try {
+      const res = await systemApi.getHealth();
+      setConnOnline(res.data?.status === 'ok');
+    } catch {
+      setConnOnline(false);
+    } finally {
+      setCheckingConn(false);
+    }
+  };
+
+  useEffect(() => {
+    testConnection();
+  }, []);
 
   const update = <K extends keyof SettingsState>(key: K, value: SettingsState[K]) =>
     setSettings((s) => ({ ...s, [key]: value }));
@@ -98,10 +117,12 @@ export const Settings: React.FC = () => {
             onChange={(e) => update('apiBaseUrl', e.target.value)} />
         </SettingRow>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-          <button className="btn btn-secondary btn-sm">Test Connection</button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8125rem', color: '#22c55e', fontWeight: 600 }}>
-            <span className="status-dot live" />
-            Backend online · FastAPI / Uvicorn Connected (Port 8000)
+          <button className="btn btn-secondary btn-sm" onClick={testConnection} disabled={checkingConn}>
+            {checkingConn ? 'Testing...' : 'Test Connection'}
+          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8125rem', color: connOnline === false ? '#ef4444' : '#22c55e', fontWeight: 600 }}>
+            <span className={`status-dot ${connOnline === false ? '' : 'live'}`} style={connOnline === false ? { background: '#ef4444' } : undefined} />
+            {connOnline === false ? 'Backend unreachable' : 'Backend online · FastAPI / Uvicorn Connected'}
           </div>
         </div>
       </SectionCard>

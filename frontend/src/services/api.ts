@@ -1,7 +1,24 @@
 import axios from 'axios';
 
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
+
+/**
+ * Resolve backend media/output paths cleanly in both local proxy (/api/outputs/...)
+ * and separate cloud backend deployments (e.g. VITE_API_URL=https://api.onrender.com).
+ */
+export const resolveMediaUrl = (url?: string | null): string | undefined => {
+  if (!url) return undefined;
+  if (/^https?:\/\//i.test(url) || url.startsWith('data:')) return url;
+  const customBase = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+  if (customBase) {
+    const cleanPath = url.startsWith('/api/') ? url.slice(4) : url;
+    return `${customBase}${cleanPath.startsWith('/') ? '' : '/'}${cleanPath}`;
+  }
+  return url;
+};
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   timeout: 60000,
 });
 

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: pothole-detection-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: LOW_MEMORY_MODE
+        value: "true"
+      - key: TORCH_THREADS
+        value: "2"
+      - key: MAX_VIDEO_FRAMES
+        value: "450"
+      - key: YOLO_CONFIG_DIR
+        value: "/tmp/ultralytics"

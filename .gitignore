@@ -26,8 +26,6 @@ share/python-wheels/
 *.egg
 
 # PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
 
@@ -82,8 +80,9 @@ venv.bak/
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# Large files
+# Large model files (keep lightweight primary weights for cloud deploy)
 *.pt
+!backend/weights/yolo11_pothole.pt
 *.pth
 *.ckpt
 
@@ -113,6 +112,7 @@ logs/
 *.temp
 */tmp/*
 */temp/*
+
 # Output directories (large files)
 backend/outputs/
 backend/uploads/

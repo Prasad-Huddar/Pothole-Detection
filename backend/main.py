@@ -7,6 +7,7 @@ severity assessment, and real-time risk telemetry.
 """
 
 import os
+import gc
 import uuid
 import time
 import random
@@ -19,7 +20,7 @@ from collections import defaultdict
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Body
+from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Body, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import subprocess
@@ -36,6 +37,13 @@ WEIGHTS_DIR.mkdir(exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
 OUTPUTS_DIR.mkdir(exist_ok=True)
 
+# Automatically enable Low-Memory Cloud Mode on Render or when LOW_MEMORY_MODE=true
+LOW_MEMORY_MODE = (
+    os.getenv("LOW_MEMORY_MODE", "").lower() in ("true", "1", "yes")
+    or os.getenv("RENDER", "").lower() == "true"
+)
+MAX_VIDEO_FRAMES = int(os.getenv("MAX_VIDEO_FRAMES", "450" if LOW_MEMORY_MODE else "1200"))
+
 MODEL_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11_pothole.pt"
 SECONDARY_WEIGHTS_PATH = WEIGHTS_DIR / "yolo11n_pothole_taha.pt"
 BACKUP_WEIGHTS_PATH = WEIGHTS_DIR / "pothole_best.pt"
@@ -48,9 +56,19 @@ app = FastAPI(
     version="2.0.0",
 )
 
+# Support both direct calls (/detect/image) and proxied /api prefix calls (/api/detect/image)
+@app.middleware("http")
+async def strip_api_prefix(request: Request, call_next):
+    path = request.scope.get("path", "")
+    if path == "/api":
+        request.scope["path"] = "/"
+    elif path.startswith("/api/"):
+        request.scope["path"] = path[4:]
+    return await call_next(request)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "*"],
+    allow_origin_regex=".*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -66,22 +84,27 @@ tertiary_vision_model = None
 medium_vision_model = None
 
 try:
+    import torch
+    if LOW_MEMORY_MODE:
+        torch.set_num_threads(int(os.getenv("TORCH_THREADS", "2")))
+
     from ultralytics import YOLO
     if MODEL_WEIGHTS_PATH.exists():
         ai_vision_model = YOLO(str(MODEL_WEIGHTS_PATH))
-        print(f"[INFO] Loaded Primary AI Vision Model: {MODEL_WEIGHTS_PATH.name}")
+        print(f"[INFO] Loaded Primary AI Vision Model: {MODEL_WEIGHTS_PATH.name} (LowMem={LOW_MEMORY_MODE})")
 
-    if MEDIUM_WEIGHTS_PATH.exists():
-        medium_vision_model = YOLO(str(MEDIUM_WEIGHTS_PATH))
-        print(f"[INFO] Loaded Medium High-Accuracy Vision Model: {MEDIUM_WEIGHTS_PATH.name}")
+    if not LOW_MEMORY_MODE:
+        if MEDIUM_WEIGHTS_PATH.exists():
+            medium_vision_model = YOLO(str(MEDIUM_WEIGHTS_PATH))
+            print(f"[INFO] Loaded Medium High-Accuracy Vision Model: {MEDIUM_WEIGHTS_PATH.name}")
 
-    if SECONDARY_WEIGHTS_PATH.exists():
-        secondary_vision_model = YOLO(str(SECONDARY_WEIGHTS_PATH))
-        print(f"[INFO] Loaded Secondary Multi-Scale Vision Model: {SECONDARY_WEIGHTS_PATH.name}")
+        if SECONDARY_WEIGHTS_PATH.exists():
+            secondary_vision_model = YOLO(str(SECONDARY_WEIGHTS_PATH))
+            print(f"[INFO] Loaded Secondary Multi-Scale Vision Model: {SECONDARY_WEIGHTS_PATH.name}")
 
-    if BACKUP_WEIGHTS_PATH.exists():
-        tertiary_vision_model = YOLO(str(BACKUP_WEIGHTS_PATH))
-        print(f"[INFO] Loaded Tertiary Asphalt Pothole Specialist Model: {BACKUP_WEIGHTS_PATH.name}")
+        if BACKUP_WEIGHTS_PATH.exists():
+            tertiary_vision_model = YOLO(str(BACKUP_WEIGHTS_PATH))
+            print(f"[INFO] Loaded Tertiary Asphalt Pothole Specialist Model: {BACKUP_WEIGHTS_PATH.name}")
 except Exception as e:
     print(f"[WARNING] Model loading notice: {e}")
 
@@ -823,8 +846,11 @@ async def detect_image(
             raw_boxes = []
             p_conf = min(0.08, conf_threshold)
 
-            # Adaptive scales: dynamically scale based on image dimensions (includes high-res pass for small potholes)
-            scales = [480, 768, 960] if max(w, h) < 600 else [640, 896, 1024]
+            # Adaptive scales: memory-safe scales in cloud Low-Memory mode vs full multi-scale locally
+            if LOW_MEMORY_MODE:
+                scales = [480, 640] if max(w, h) < 600 else [640, 768]
+            else:
+                scales = [480, 768, 960] if max(w, h) < 600 else [640, 896, 1024]
 
             # 1. Multi-Scale Passes on Original Image
             for sz in scales:
@@ -1031,6 +1057,13 @@ async def detect_image(
         b64_str = None
         road_cond = assess_road_condition(detections, frame_area=921600, is_video=False)
 
+    if LOW_MEMORY_MODE and save_path.exists():
+        try:
+            save_path.unlink()
+        except Exception:
+            pass
+    gc.collect()
+
     return ImageAnalysisResponse(
         analysis_id=analysis_id,
         filename=file.filename,
@@ -1111,8 +1144,8 @@ async def detect_video(
     total_frame_detections = 0
     frame_number = 0
 
-    # Maximum frames to process in web analysis (up to 1200 frames / ~40-50s footage)
-    max_process_frames = min(total_frames, 1200) if total_frames > 0 else 600
+    # Maximum frames to process in web analysis (respects cloud MAX_VIDEO_FRAMES limit)
+    max_process_frames = min(total_frames, MAX_VIDEO_FRAMES) if total_frames > 0 else min(600, MAX_VIDEO_FRAMES)
 
     while frame_number < max_process_frames:
         ret, frame = cap.read()
@@ -1270,6 +1303,13 @@ async def detect_video(
 
     cap.release()
     writer.release()
+
+    if LOW_MEMORY_MODE and save_path.exists():
+        try:
+            save_path.unlink()
+        except Exception:
+            pass
+    gc.collect()
 
     # Transcode to web-playable H.264 MP4 using imageio_ffmpeg
     final_video_file = final_output_path

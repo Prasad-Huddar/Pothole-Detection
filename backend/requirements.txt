@@ -5,6 +5,7 @@ opencv-python-headless
 numpy
 Pillow
 ultralytics
-# bytetrack  # Uncomment when ByteTrack is available
+lap
+imageio-ffmpeg
 python-dotenv
 aiofiles

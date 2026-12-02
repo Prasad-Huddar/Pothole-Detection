@@ -4,7 +4,7 @@ import {
   CheckCircle2, AlertCircle, AlertTriangle, Download, Cpu,
   Eye, EyeOff, Sliders, Tag, Crosshair, RefreshCw, Flame, FileSpreadsheet,
 } from 'lucide-react';
-import { detectionApi, systemApi } from '../services/api';
+import { detectionApi, systemApi, resolveMediaUrl } from '../services/api';
 import type { Detection, RoadConditionReport, SizeCategory } from '../types';
 import { severityBadgeClass, riskColor } from '../utils/helpers';
 import { RoadConditionBanner } from '../components/RoadConditionBanner';
@@ -419,7 +419,7 @@ export const DetectionPage: React.FC = () => {
         imageHeight: data.image_height || undefined,
         detections: normalizedDetections,
         roadCondition: mapRoadCondition(data.road_condition),
-        processedImageUrl: data.processed_image_url || undefined,
+        processedImageUrl: resolveMediaUrl(data.processed_image_url),
         processedImageBase64: data.processed_image_base64 || undefined,
         isDemo: data.is_demo || false,
         engine: data.engine || 'PotholeIQ YOLO11 Neural Network (Active)',
@@ -432,7 +432,7 @@ export const DetectionPage: React.FC = () => {
     } catch (err: any) {
       console.warn('Backend inference notice:', err);
       setBackendConnected(false);
-      setError('Cannot connect to FastAPI backend server on http://localhost:8000. Please start the backend server with "start_backend.bat" or "start_all.bat" to run YOLO11 multi-pothole neural detection.');
+      setError('Cannot connect to the FastAPI backend server. Ensure the backend API is running (or VITE_API_URL is configured in production).');
       setStatus('error');
     }
   };
@@ -593,7 +593,7 @@ export const DetectionPage: React.FC = () => {
             }}
           />
           <span style={{ fontSize: '0.8rem', color: backendConnected ? '#22c55e' : '#ef4444', fontWeight: 700 }}>
-            {backendConnected ? 'Active' : 'Server Offline (Port 8000)'}
+            {backendConnected ? 'Active' : 'Backend Server Offline'}
           </span>
           <button
             className="btn btn-ghost btn-xs"
@@ -626,16 +626,16 @@ export const DetectionPage: React.FC = () => {
             <AlertTriangle size={22} color="#f59e0b" style={{ flexShrink: 0 }} />
             <div>
               <div style={{ fontWeight: 700, fontSize: '0.875rem', color: '#f59e0b' }}>
-                FastAPI Backend Server is Offline (http://localhost:8000)
+                FastAPI Backend Server is Offline
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                To detect multiple potholes using the trained YOLO11 deep learning engine, please start the backend with{' '}
+                Please ensure the backend inference server is running and reachable via{' '}
                 <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: 4, color: '#f59e0b' }}>
-                  start_backend.bat
+                  /api
                 </code>{' '}
                 or{' '}
                 <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: 4, color: '#f59e0b' }}>
-                  start_all.bat
+                  VITE_API_URL
                 </code>
               </div>
             </div>

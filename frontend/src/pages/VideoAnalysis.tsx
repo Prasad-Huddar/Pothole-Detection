@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { Detection, RoadConditionReport, SizeCategory } from '../types';
 import { severityBadgeClass, riskColor } from '../utils/helpers';
-import { videoApi } from '../services/api';
+import { videoApi, systemApi, resolveMediaUrl } from '../services/api';
 import { RoadConditionBanner } from '../components/RoadConditionBanner';
 
 interface VideoJob {
@@ -63,8 +63,8 @@ export const VideoAnalysis: React.FC = () => {
   const checkBackend = useCallback(async () => {
     setCheckingBackend(true);
     try {
-      const res = await fetch('http://localhost:8000/health', { signal: AbortSignal.timeout(3000) });
-      setBackendConnected(res.ok);
+      const res = await systemApi.getHealth();
+      setBackendConnected(res.data?.status === 'ok');
     } catch {
       setBackendConnected(false);
     } finally {
@@ -185,7 +185,7 @@ export const VideoAnalysis: React.FC = () => {
         uniquePotholes: data.unique_potholes || normalizedDetections.length,
         detections: normalizedDetections,
         roadCondition,
-        processedVideoUrl: data.processed_video_url || undefined,
+        processedVideoUrl: resolveMediaUrl(data.processed_video_url),
         isDemo: false,
       });
 
@@ -329,7 +329,7 @@ export const VideoAnalysis: React.FC = () => {
             }}
           />
           <span style={{ fontSize: '0.8rem', color: backendConnected ? '#22c55e' : '#ef4444', fontWeight: 700 }}>
-            {backendConnected ? 'Active' : 'Server Offline (Port 8000)'}
+            {backendConnected ? 'Active' : 'Backend Server Offline'}
           </span>
           <button
             className="btn btn-ghost btn-xs"
