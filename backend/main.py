@@ -13,6 +13,7 @@ import time
 import random
 import math
 import base64
+import threading
 from pathlib import Path
 from datetime import datetime
 from typing import List, Optional, Dict, Any
@@ -238,6 +239,8 @@ ANALYSIS_LOG = {
     "images_analyzed": 0,
     "videos_analyzed": 0,
 }
+
+VIDEO_JOBS: Dict[str, Dict[str, Any]] = {}
 
 
 # ─── Utility functions ────────────────────────────────────────────────────────
@@ -1080,49 +1083,45 @@ async def detect_image(
     )
 
 
-@app.post("/detect/video", response_model=VideoAnalysisResponse)
-async def detect_video(
-    file: UploadFile = File(...),
-    confidence: float = Form(0.20),
-    slow_motion: str = Form("true"),
-):
-    """
-    Detect and track potholes across road video footage using YOLO11 and ByteTrack.
-    Generates annotated H.264 video with persistent tracking IDs, HUD counters, and unique defect records.
-    Supports slow-motion mode (0.5x speed) for clear review of fast dashcam movements.
-    """
-    allowed = {"video/mp4", "video/avi", "video/quicktime", "video/x-matroska", "video/webm"}
-    v_ctype = file.content_type or ""
-    v_fname = (file.filename or "").lower()
-    if v_ctype not in allowed and not v_fname.endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-        raise HTTPException(400, "File must be a video.")
-
-    is_slow_motion = str(slow_motion).lower() in ("true", "1", "yes", "on")
-    conf_val = max(0.12, min(0.60, float(confidence)))
-
-    job_id = str(uuid.uuid4())[:8].upper()
-    save_path = UPLOADS_DIR / f"{job_id}_{file.filename}"
-
-    async with aiofiles.open(save_path, "wb") as f:
-        content = await file.read()
-        await f.write(content)
+def _run_video_analysis_job(
+    job_id: str,
+    save_path: Path,
+    filename: str,
+    conf_val: float,
+    is_slow_motion: bool,
+) -> VideoAnalysisResponse:
+    """Execute ByteTrack video analysis, HUD rendering, H.264 transcoding, and road condition scoring."""
+    def update_job(**kwargs):
+        if job_id in VIDEO_JOBS:
+            VIDEO_JOBS[job_id].update(kwargs)
 
     cap = cv2.VideoCapture(str(save_path))
     if not cap.isOpened():
-        raise HTTPException(400, "Could not open video file.")
+        raise RuntimeError("Could not open video file.")
 
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     in_fps = cap.get(cv2.CAP_PROP_FPS)
     if in_fps <= 0 or math.isnan(in_fps):
         in_fps = 25.0
 
-    # 0.5x slow motion slows down playback rate so rapid dashcam footage can be clearly analyzed
-    out_fps = max(10.0, round(in_fps * 0.5, 2)) if is_slow_motion else round(in_fps, 2)
+    orig_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    orig_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if orig_w <= 0 or orig_h <= 0:
+        orig_w, orig_h = 640, 480
 
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    if width <= 0 or height <= 0:
-        width, height = 640, 480
+    # Downscale oversized HD/4K frames in Low-Memory cloud mode to avoid OOM & speed up CPU inference
+    if LOW_MEMORY_MODE and max(orig_w, orig_h) > 854:
+        scale_ratio = 854.0 / float(max(orig_w, orig_h))
+        width = max(2, (int(orig_w * scale_ratio) // 2) * 2)
+        height = max(2, (int(orig_h * scale_ratio) // 2) * 2)
+    else:
+        width = orig_w if orig_w % 2 == 0 else orig_w - 1
+        height = orig_h if orig_h % 2 == 0 else orig_h - 1
+
+    # Stride every 2nd frame for longer videos on 0.1-vCPU cloud instances to finish rapidly
+    frame_stride = 2 if (LOW_MEMORY_MODE and total_frames > 160) else 1
+    effective_in_fps = in_fps / float(frame_stride)
+    out_fps = max(8.0, round(effective_in_fps * 0.5, 2)) if is_slow_motion else round(effective_in_fps, 2)
 
     raw_output_path = OUTPUTS_DIR / f"raw_{job_id}.mp4"
     final_output_path = OUTPUTS_DIR / f"{job_id}_annotated.mp4"
@@ -1130,43 +1129,63 @@ async def detect_video(
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(raw_output_path), fourcc, out_fps, (width, height))
 
-    # Select primary fast high-recall pothole model for road video tracking
     track_model = ai_vision_model if ai_vision_model is not None else (medium_vision_model or secondary_vision_model)
-
-    # ByteTrack config
     custom_tracker_yaml = BASE_DIR / "pothole_bytetrack.yaml"
     tracker_config = str(custom_tracker_yaml) if custom_tracker_yaml.exists() else "bytetrack.yaml"
+    infer_imgsz = 512 if LOW_MEMORY_MODE else 768
 
-    # Persistent ByteTrack store
     tracked_potholes: Dict[int, Dict[str, Any]] = {}
-    active_recent_tracks: Dict[int, List[float]] = {}  # tid -> [x1, y1, x2, y2, last_frame]
+    active_recent_tracks: Dict[int, List[float]] = {}
     next_fallback_id = 1000
+    use_bytetrack = True
     total_frame_detections = 0
     frame_number = 0
+    raw_read_idx = 0
 
-    # Maximum frames to process in web analysis (respects cloud MAX_VIDEO_FRAMES limit)
-    max_process_frames = min(total_frames, MAX_VIDEO_FRAMES) if total_frames > 0 else min(600, MAX_VIDEO_FRAMES)
+    max_raw_frames = min(total_frames, MAX_VIDEO_FRAMES * frame_stride) if total_frames > 0 else min(600, MAX_VIDEO_FRAMES * frame_stride)
+    expected_processed = max(1, max_raw_frames // frame_stride)
+    update_job(total_frames=expected_processed, stage="Running YOLO11 + ByteTrack frame analysis...")
 
-    while frame_number < max_process_frames:
+    while raw_read_idx < max_raw_frames:
         ret, frame = cap.read()
         if not ret or frame is None:
             break
+        raw_read_idx += 1
+        if frame_stride > 1 and (raw_read_idx - 1) % frame_stride != 0:
+            continue
+
         frame_number += 1
+        if frame.shape[1] != width or frame.shape[0] != height:
+            frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
 
         annotated_frame = frame.copy()
         current_frame_tracks = []
 
         if track_model is not None:
             try:
-                # ByteTrack multi-object tracking with frame persistence
-                track_results = track_model.track(
-                    frame,
-                    conf=conf_val,
-                    imgsz=768,
-                    tracker=tracker_config,
-                    persist=True,
-                    verbose=False
-                )
+                track_results = None
+                if use_bytetrack:
+                    try:
+                        track_results = track_model.track(
+                            frame,
+                            conf=conf_val,
+                            imgsz=infer_imgsz,
+                            tracker=tracker_config,
+                            persist=True,
+                            verbose=False
+                        )
+                    except Exception as bt_err:
+                        print(f"[WARNING] ByteTrack unavailable ({bt_err}); switching to IoU spatial tracker.")
+                        use_bytetrack = False
+                        track_results = None
+
+                if track_results is None:
+                    track_results = track_model.predict(
+                        frame,
+                        conf=conf_val,
+                        imgsz=infer_imgsz,
+                        verbose=False
+                    )
 
                 if track_results and len(track_results) > 0 and track_results[0].boxes is not None:
                     res_boxes = track_results[0].boxes
@@ -1175,7 +1194,6 @@ async def detect_video(
                     clss = res_boxes.cls.int().cpu().tolist() if res_boxes.cls is not None and len(res_boxes) > 0 else [0] * len(boxes_xyxy)
                     t_ids = res_boxes.id.int().cpu().tolist() if res_boxes.id is not None else [None] * len(boxes_xyxy)
 
-                    # 1. Filter raw detections (class filter, curb filter, small-pothole support)
                     raw_cands = []
                     for b_idx in range(len(boxes_xyxy)):
                         if b_idx < len(clss) and int(clss[b_idx]) != 0:
@@ -1186,17 +1204,13 @@ async def detect_video(
 
                         bw = bx2 - bx1
                         bh = by2 - by1
-                        # Avoid excessive vertical curb artifact (bh / bw > 3.2)
                         if bh / max(bw, 1.0) > 3.2:
                             continue
-                        # Allow foreshortened little potholes (>= 6px height/width and >= 48 px² area)
                         if bw < 6 or bh < 6 or (bw * bh) < 48:
                             continue
                         raw_cands.append((bx1, by1, bx2, by2, cf, tid))
 
-                    # 2. Fuse touching / overlapping sub-boxes into unified defect boxes
                     fused_cands = fuse_frame_defect_boxes(raw_cands, width, height)
-
                     frame_area = width * height
                     frame_used_ids = set()
 
@@ -1205,16 +1219,33 @@ async def detect_video(
                         bh = by2 - by1
                         b_area = int(bw * bh)
 
-                        # Assign persistent tracking ID from ByteTrack
                         if cand_tid is not None and cand_tid not in frame_used_ids:
                             final_tid = cand_tid
                         else:
-                            next_fallback_id += 1
-                            final_tid = next_fallback_id
+                            # Spatial IoU/distance match against recently tracked potholes
+                            matched_tid = None
+                            best_score = 0.0
+                            cx_b = (bx1 + bx2) * 0.5
+                            cy_b = (by1 + by2) * 0.5
+                            for r_tid, (rx1, ry1, rx2, ry2, r_frame) in active_recent_tracks.items():
+                                if r_tid in frame_used_ids or (frame_number - r_frame) > 15:
+                                    continue
+                                inter = max(0.0, min(bx2, rx2) - max(bx1, rx1)) * max(0.0, min(by2, ry2) - max(by1, ry1))
+                                r_area = max(1.0, (rx2 - rx1) * (ry2 - ry1))
+                                iou_val = inter / max(1.0, b_area + r_area - inter)
+                                dist = math.hypot(cx_b - (rx1 + rx2) * 0.5, cy_b - (ry1 + ry2) * 0.5)
+                                if iou_val >= 0.22 or dist <= max(bw, bh) * 0.85:
+                                    score = iou_val + max(0.0, 1.0 - dist / max(width, 1))
+                                    if score > best_score:
+                                        best_score = score
+                                        matched_tid = r_tid
+                            if matched_tid is not None:
+                                final_tid = matched_tid
+                            else:
+                                next_fallback_id += 1
+                                final_tid = next_fallback_id
 
                         frame_used_ids.add(final_tid)
-
-                        # Record / update tracking lifecycle
                         total_frame_detections += 1
                         sev = estimate_severity(b_area, cf, frame_area)
                         risk = calculate_risk_score(sev, cf, b_area, frame_area)
@@ -1235,7 +1266,6 @@ async def detect_video(
                             item = tracked_potholes[final_tid]
                             item["occurrences"] += 1
                             item["last_frame"] = frame_number
-                            # Keep peak clarity bounding box and area
                             if cf >= item["max_conf"]:
                                 item["max_conf"] = cf
                                 item["bbox"] = [bx1, by1, bx2, by2]
@@ -1249,13 +1279,11 @@ async def detect_video(
             except Exception as e:
                 print(f"[WARNING] Video frame tracking notice: {e}")
 
-        # Render futuristic HUD boxes onto annotated frame
         for bx1, by1, bx2, by2, tid, cf, sev in current_frame_tracks:
             box_color = (40, 40, 239) if sev == "High" else ((11, 158, 245) if sev == "Medium" else (94, 197, 34))
             x1, y1, x2, y2 = int(bx1), int(by1), int(bx2), int(by2)
             cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), box_color, 2)
 
-            # High-tech corner reticles
             bw = x2 - x1
             bh = y2 - y1
             clen = int(max(6, min(18, bw // 4, bh // 4)))
@@ -1268,18 +1296,15 @@ async def detect_video(
             cv2.line(annotated_frame, (x2, y2), (x2 - clen, y2), box_color, 3)
             cv2.line(annotated_frame, (x2, y2), (x2, y2 - clen), box_color, 3)
 
-            # Center target crosshair
             cx, cy = int((x1 + x2) / 2), int((y1 + y2) / 2)
             cv2.circle(annotated_frame, (cx, cy), 3, box_color, -1)
 
-            # Sleek tracking badge
             label = f"#TRK-{str(tid).zfill(4)} {int(cf * 100)}%"
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.50, 1)
             ty = max(y1 - 6, th + 8)
             cv2.rectangle(annotated_frame, (x1, ty - th - 5), (x1 + tw + 8, ty + 4), box_color, -1)
             cv2.putText(annotated_frame, label, (x1 + 4, ty - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 255, 255), 1, cv2.LINE_AA)
 
-        # Draw sleek top HUD telemetry counter onto video
         hud_w = min(620, width - 24)
         cv2.rectangle(annotated_frame, (12, 12), (12 + hud_w, 76), (10, 14, 26), -1)
         cv2.rectangle(annotated_frame, (12, 12), (12 + hud_w, 76), (56, 189, 248), 1)
@@ -1294,12 +1319,21 @@ async def detect_video(
         tot_unique = len(tracked_potholes)
         cv2.putText(
             annotated_frame,
-            f"In Frame: {len(current_frame_tracks)}  |  Total Unique Potholes: {tot_unique}  |  Frame: #{frame_number}/{max_process_frames}",
+            f"In Frame: {len(current_frame_tracks)}  |  Unique Potholes: {tot_unique}  |  Frame: #{frame_number}/{expected_processed}",
             (24, 62),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.50, (56, 189, 248), 1, cv2.LINE_AA
+            cv2.FONT_HERSHEY_SIMPLEX, 0.46, (56, 189, 248), 1, cv2.LINE_AA
         )
 
         writer.write(annotated_frame)
+
+        pct_done = min(82, 10 + int((frame_number / max(1, expected_processed)) * 72))
+        update_job(
+            progress=pct_done,
+            current_frame=frame_number,
+            stage=f"Tracking potholes — frame {frame_number}/{expected_processed} ({tot_unique} tracked)",
+        )
+        if LOW_MEMORY_MODE and frame_number % 50 == 0:
+            gc.collect()
 
     cap.release()
     writer.release()
@@ -1311,17 +1345,19 @@ async def detect_video(
             pass
     gc.collect()
 
-    # Transcode to web-playable H.264 MP4 using imageio_ffmpeg
+    update_job(progress=86, stage="Encoding H.264 HUD video for web playback...")
+
     final_video_file = final_output_path
     try:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        ff_preset = "ultrafast" if LOW_MEMORY_MODE else "veryfast"
         cmd = [
             ffmpeg_exe, "-y",
             "-i", str(raw_output_path),
             "-c:v", "libx264",
             "-pix_fmt", "yuv420p",
-            "-preset", "veryfast",
-            "-crf", "23",
+            "-preset", ff_preset,
+            "-crf", "24",
             "-movflags", "+faststart",
             str(final_output_path)
         ]
@@ -1335,8 +1371,8 @@ async def detect_video(
         print(f"[WARNING] Transcoding fallback notice: {e}")
         final_video_file = raw_output_path if raw_output_path.exists() else final_output_path
 
-    # ── Global Spatial Deduplication & Track Clustering ───────────────────────
-    # Merge any tracks that share the same physical defect location across the video
+    update_job(progress=94, stage="Deduplicating tracks & calculating Road Condition PCI...")
+
     frame_area = width * height
     min_occurrences = 2 if frame_number >= 15 else 1
     candidate_tracks = {
@@ -1346,8 +1382,6 @@ async def detect_video(
     if not candidate_tracks and tracked_potholes:
         candidate_tracks = tracked_potholes
 
-    # ── High-Overlap Track Deduplication ─────────────────────────────────────
-    # Sort candidate tracks descending by peak confidence then occurrences
     candidate_items = sorted(
         candidate_tracks.items(),
         key=lambda x: (-x[1]["max_conf"], -x[1]["occurrences"])
@@ -1372,12 +1406,10 @@ async def detect_video(
             iou = inter / max((b_area + k_area - inter), 1.0)
             iom = inter / max(min_a, 1.0)
 
-            # Check if this track is heavily contained inside another track of the exact same defect
             if iou >= 0.45 or iom >= 0.65:
                 k["occurrences"] += info["occurrences"]
                 k["first_frame"] = min(k["first_frame"], info["first_frame"])
                 k["last_frame"] = max(k["last_frame"], info["last_frame"])
-                # Keep higher-confidence peak-clarity box without inflating spatial bounds
                 k["area"] = int((k["bbox"][2] - k["bbox"][0]) * (k["bbox"][3] - k["bbox"][1]))
                 k["severity"] = estimate_severity(k["area"], k["max_conf"], frame_area)
                 k["risk_score"] = calculate_risk_score(k["severity"], k["max_conf"], k["area"], frame_area)
@@ -1388,7 +1420,6 @@ async def detect_video(
         if not matched:
             deduped_tracks.append(dict(info, tid=tid))
 
-    # Sort final unique potholes chronologically by first frame seen along the road
     deduped_tracks.sort(key=lambda item: (item["first_frame"], item["tid"]))
 
     detections: List[DetectionResult] = []
@@ -1415,7 +1446,7 @@ async def detect_video(
         STORED_DETECTIONS.insert(0, {
             "id": det_obj.id,
             "tracking_id": det_obj.tracking_id,
-            "source": file.filename,
+            "source": filename,
             "severity": det_obj.severity,
             "confidence": det_obj.confidence,
             "risk_score": det_obj.risk_score,
@@ -1434,7 +1465,7 @@ async def detect_video(
     unique_potholes = len(detections)
     road_cond = assess_road_condition(detections, frame_area=frame_area, is_video=True, processed_frames=max(1, frame_number))
 
-    src_existing = next((s for s in STORED_SOURCES if s["name"] == file.filename), None)
+    src_existing = next((s for s in STORED_SOURCES if s["name"] == filename), None)
     src_payload = {
         "unique_potholes": unique_potholes,
         "high": sum(1 for d in detections if d.severity == "High"),
@@ -1453,16 +1484,16 @@ async def detect_video(
     else:
         STORED_SOURCES.insert(0, {
             "id": f"SRC-{str(len(STORED_SOURCES)+1).zfill(3)}",
-            "name": file.filename,
+            "name": filename,
             "type": "video",
             **src_payload,
         })
 
-    return VideoAnalysisResponse(
+    resp = VideoAnalysisResponse(
         job_id=job_id,
-        filename=file.filename,
+        filename=filename,
         status="completed",
-        total_frames=total_frames,
+        total_frames=frame_number,
         processed_frames=frame_number,
         total_detections=total_frame_detections,
         unique_potholes=unique_potholes,
@@ -1474,5 +1505,96 @@ async def detect_video(
         slow_motion=is_slow_motion,
         fps=out_fps,
     )
+    gc.collect()
+    return resp
+
+
+def _background_video_worker(
+    job_id: str,
+    save_path: Path,
+    filename: str,
+    conf_val: float,
+    is_slow_motion: bool,
+):
+    try:
+        resp = _run_video_analysis_job(job_id, save_path, filename, conf_val, is_slow_motion)
+        VIDEO_JOBS[job_id]["status"] = "completed"
+        VIDEO_JOBS[job_id]["progress"] = 100
+        VIDEO_JOBS[job_id]["stage"] = "Analysis complete!"
+        VIDEO_JOBS[job_id]["result"] = resp.model_dump()
+    except Exception as e:
+        print(f"[ERROR] Video background job {job_id} failed: {e}")
+        if job_id in VIDEO_JOBS:
+            VIDEO_JOBS[job_id]["status"] = "failed"
+            VIDEO_JOBS[job_id]["error"] = str(e)
+            VIDEO_JOBS[job_id]["stage"] = "Video processing failed."
+
+
+@app.post("/detect/video")
+async def detect_video(
+    file: UploadFile = File(...),
+    confidence: float = Form(0.20),
+    slow_motion: str = Form("true"),
+    async_mode: str = Form("true"),
+):
+    """
+    Detect and track potholes across road video footage using YOLO11 and ByteTrack.
+    Uses non-blocking background jobs by default (async_mode=true) so cloud reverse proxies
+    never time out during long video inference.
+    """
+    allowed = {"video/mp4", "video/avi", "video/quicktime", "video/x-matroska", "video/webm"}
+    v_ctype = file.content_type or ""
+    v_fname = (file.filename or "").lower()
+    if v_ctype not in allowed and not v_fname.endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
+        raise HTTPException(400, "File must be a video.")
+
+    is_slow_motion = str(slow_motion).lower() in ("true", "1", "yes", "on")
+    use_async = str(async_mode).lower() in ("true", "1", "yes", "on")
+    conf_val = max(0.12, min(0.60, float(confidence)))
+
+    job_id = str(uuid.uuid4())[:8].upper()
+    save_path = UPLOADS_DIR / f"{job_id}_{file.filename}"
+
+    async with aiofiles.open(save_path, "wb") as f:
+        content = await file.read()
+        await f.write(content)
+
+    VIDEO_JOBS[job_id] = {
+        "job_id": job_id,
+        "filename": file.filename,
+        "status": "processing",
+        "progress": 5,
+        "current_frame": 0,
+        "total_frames": 0,
+        "stage": "Video uploaded. Initializing ByteTrack & YOLO11...",
+        "error": None,
+        "result": None,
+    }
+
+    if use_async:
+        t = threading.Thread(
+            target=_background_video_worker,
+            args=(job_id, save_path, file.filename, conf_val, is_slow_motion),
+            daemon=True,
+        )
+        t.start()
+        return {
+            "job_id": job_id,
+            "filename": file.filename,
+            "status": "processing",
+            "progress": 5,
+            "stage": VIDEO_JOBS[job_id]["stage"],
+        }
+
+    return _run_video_analysis_job(job_id, save_path, file.filename, conf_val, is_slow_motion)
+
+
+@app.get("/detect/video/{job_id}/status")
+def get_video_job_status(job_id: str):
+    """Poll status, live frame progress, and completed results for an async video job."""
+    job = VIDEO_JOBS.get(job_id.upper()) or VIDEO_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Video analysis job not found (or server restarted).")
+    return job
 
 

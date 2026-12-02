@@ -113,33 +113,10 @@ export const VideoAnalysis: React.FC = () => {
     if (!file) return;
     setProcessing(true);
     setError(null);
-    setProgress(15);
-    setCurrentStage('Uploading video & extracting frames...');
+    setProgress(8);
+    setCurrentStage('Uploading video to AI inference server...');
 
-    // Progress tick simulator while server processes
-    const progressInterval = setInterval(() => {
-      setProgress((prev) => {
-        if (prev < 40) {
-          setCurrentStage('Running YOLO11 multi-scale feature detection...');
-          return prev + 6;
-        } else if (prev < 70) {
-          setCurrentStage('Applying ByteTrack multi-frame object tracking...');
-          return prev + 4;
-        } else if (prev < 90) {
-          setCurrentStage('Encoding H.264 video with HUD reticles...');
-          return prev + 2;
-        }
-        return prev;
-      });
-    }, 900);
-
-    try {
-      const response = await videoApi.analyzeVideo(file, confidence, slowMotion);
-      clearInterval(progressInterval);
-      setProgress(100);
-      setCurrentStage('Analysis complete!');
-
-      const data = response.data;
+    const applyCompletedResult = (data: any) => {
       const normalizedDetections: Detection[] = (data.detections || []).map((d: any) => ({
         id: d.id,
         trackingId: d.tracking_id || d.id,
@@ -173,6 +150,8 @@ export const VideoAnalysis: React.FC = () => {
       const totalFrames = data.total_frames || data.processed_frames || 100;
       const duration = totalFrames > 0 ? totalFrames / fps : 10;
 
+      setProgress(100);
+      setCurrentStage('Analysis complete!');
       setJob({
         jobId: data.job_id,
         filename: file.name,
@@ -191,8 +170,50 @@ export const VideoAnalysis: React.FC = () => {
 
       setViewMode('annotated');
       setProcessing(false);
+    };
+
+    try {
+      const response = await videoApi.analyzeVideo(file, confidence, slowMotion);
+      const initData = response.data;
+
+      if (initData.status === 'completed') {
+        applyCompletedResult(initData);
+        return;
+      }
+
+      const jobId = initData.job_id;
+      setProgress(initData.progress ?? 10);
+      setCurrentStage(initData.stage || 'Processing video with ByteTrack...');
+
+      let pollFailures = 0;
+      const pollLoop = async () => {
+        while (true) {
+          await new Promise((r) => setTimeout(r, 2000));
+          try {
+            const stRes = await videoApi.getStatus(jobId);
+            pollFailures = 0;
+            const st = stRes.data;
+            if (typeof st.progress === 'number') setProgress(st.progress);
+            if (st.stage) setCurrentStage(st.stage);
+
+            if (st.status === 'completed' && st.result) {
+              applyCompletedResult(st.result);
+              return;
+            }
+            if (st.status === 'failed') {
+              throw new Error(st.error || 'Video processing failed on server.');
+            }
+          } catch (pollErr: any) {
+            pollFailures += 1;
+            if (pollErr.response?.status === 404 || pollFailures >= 5) {
+              throw pollErr;
+            }
+          }
+        }
+      };
+
+      await pollLoop();
     } catch (err: any) {
-      clearInterval(progressInterval);
       setProcessing(false);
       console.error('Video analysis error:', err);
       const msg = err.response?.data?.detail || err.message || 'Failed to analyze video. Please try again.';
