@@ -5,57 +5,60 @@
 
 ## Project Overview
 
-ROADVISION AI is a full-stack AI-powered road infrastructure monitoring platform built for a final-year engineering project. It detects potholes from road images and videos, tracks them across frames using ByteTrack, estimates severity, calculates road-risk scores, and helps prioritize road maintenance.
+ROADVISION AI is a full-stack AI-powered road infrastructure monitoring platform built for a final-year engineering project. It detects multiple and small ("little") potholes from road images and dashcam videos, tracks unique defects across video frames using ByteTrack, estimates visual severity and composite road-risk scores, and evaluates overall roadway surface health as **Good**, **Moderate**, or **Bad Condition** using a Pavement Condition Index (PCI).
+
+### System Architecture
+
+![ROADVISION AI System Architecture](docs/system_architecture.jpg)
+
+> **Architecture Highlights**:
+> - **Multi-Scale & Small-Defect Detection**: Combines `YOLO11m` + `YOLO11` weights across multiple input resolutions (`640px`, `896px`, `1024px`), CLAHE contrast enhancement on shadowed asphalt, and a 2×2 overlapping quadrant tile pass to catch both large craters and small/distant potholes.
+> - **ByteTrack & Spatial Deduplication**: Maintains persistent Track IDs (`TRK-xxxx`) across video frames with peak-clarity bounding box retention and post-video `IoU ≥ 0.45` / `IoM ≥ 0.65` deduplication to prevent double counting.
+> - **Road Condition & Risk Engine**: Evaluates `Small` / `Medium` / `Large` footprint tiers, `Low` / `Medium` / `High` severity, `0–100` composite risk scores, and overall **Road Condition (`Good` / `Moderate` / `Bad`)** with a **PCI Score (0–100)**. *(Note: Severity and PCI are computed from visual area ratio and detection confidence; physical 3D depth is not directly measured.)*
 
 ### AI Pipeline
 
 ```
 Road Image/Video Input
         ↓
-Preprocessing + Frame Extraction
+Preprocessing + Multi-Scale Tiling / Frame Extraction
         ↓
-YOLO-Based Pothole Detection
+YOLO11 Multi-Model Detection + CLAHE Boost
         ↓
-ByteTrack Multi-Object Tracking
+ByteTrack Multi-Object Tracking & IoU/IoM Deduplication
         ↓
-Unique Pothole Counting
+Unique Pothole Counting & Size Classification (Small / Medium / Large)
         ↓
-Visual Severity Assessment
+Visual Severity, Road-Risk Scoring & Road Condition (Good / Moderate / Bad + PCI)
         ↓
-Road-Risk Scoring
-        ↓
-Maintenance Prioritization
-        ↓
-Interactive Dashboard + Reports
+Interactive Dashboard, Thermal Risk Heatmap, Corridor Map & CSV/PDF Reports
 ```
 
 ---
 
 ## Project Structure
 
-d:\Pothole\
-├── frontend/              # React + TypeScript + Vite + Tailwind CSS
+```text
+Pothole-Detection/
+├── frontend/                  # React 19 + TypeScript + Vite + Tailwind CSS
 │   ├── src/
-│   │   ├── components/    # Sidebar, TopNav, Layout
-│   │   ├── pages/         # All 9 application pages
-│   │   ├── services/      # Axios API service layer
-│   │   ├── types/         # TypeScript interfaces
-│   │   └── utils/         # Helpers + demo data
+│   │   ├── components/        # Sidebar, TopNav, Layout, RoadConditionBanner
+│   │   ├── pages/             # Overview, Detection, VideoAnalysis, Analytics, Monitoring, Maintenance, Reports, Settings
+│   │   ├── services/          # Axios API service layer
+│   │   ├── types/             # TypeScript interfaces
+│   │   └── utils/             # Helpers + theme utilities
 │   └── package.json
 │
-├── backend/               # Python + FastAPI + YOLO + ByteTrack
-│   ├── main.py            # FastAPI application
-│   ├── weights/           # Pothole detection model weights
-│   ├── uploads/           # Temporary upload storage
-│   ├── outputs/           # Processed video/image outputs
+├── backend/                   # Python + FastAPI + YOLO11 + ByteTrack
+│   ├── main.py                # FastAPI application (detection, tracking, severity, risk & PCI engine)
+│   ├── pothole_bytetrack.yaml # ByteTrack configuration
+│   ├── weights/               # Pothole detection model weights (gitignored)
+│   ├── uploads/               # Temporary upload staging (gitignored)
+│   ├── outputs/               # Processed MP4/JPEG outputs (gitignored)
 │   └── requirements.txt
 │
-└── pothole/               # Custom YOLO11m Training Module & Research
-    ├── pothole_training.ipynb # Kaggle training notebook (80 epochs)
-    ├── best.pt            # Trained YOLO11m weights (40.5 MB, mAP50: 0.790)
-    ├── Count_file.py      # Standalone video detection & ByteTrack counter
-    ├── ui.py / ui2.py     # Streamlit testing interface
-    └── readme.md          # Model training & evaluation documentation
+└── docs/
+    └── system_architecture.jpg # 6-layer system architecture diagram
 ```
 
 ---
@@ -93,15 +96,14 @@ backend\start_backend.bat ← starts FastAPI server
 
 | Page | Route | Description |
 |------|-------|-------------|
-| Overview Dashboard | `/` | KPI cards, charts, recent detections |
-| Pothole Detection | `/detection` | Image upload + YOLO analysis |
-| Video Analysis | `/video` | Video upload + ByteTrack tracking |
-| Severity & Risk | `/analytics` | Charts + detailed results table |
-| Road Monitoring | `/monitoring` | Road source cards + map placeholder |
-| Maintenance | `/maintenance` | Priority groups + status management |
-| Reports & Exports | `/reports` | CSV + PDF export |
-| Dataset & Model | `/model` | Model info + pipeline description |
-| Settings | `/settings` | Configuration panel |
+| Overview Dashboard | `/` | Live KPIs, Road Condition & PCI summary, charts, recent detections |
+| Pothole Detection | `/detection` | Multi-scale + tiled image detection, Thermal Risk Heatmap, Size filters (`Little`/`Medium`/`Large`), Road Condition Verdict |
+| Video Analysis | `/video` | ByteTrack multi-object tracking, H.264 HUD playback, interactive Hazard Timeline, Road Condition Verdict |
+| Severity & Risk | `/analytics` | Severity distribution, risk factor radar, sortable defect telemetry table |
+| Road Monitoring | `/monitoring` | Live inspected road corridors, Good/Moderate/Bad condition cards, PCI gauges, GPS location tagging |
+| Maintenance | `/maintenance` | Risk & severity priority queues with live review status management |
+| Reports & Exports | `/reports` | Live audit summary with CSV & PDF export |
+| Settings | `/settings` | Confidence threshold and system configuration panel |
 
 ---
 
@@ -158,12 +160,12 @@ Speed: 1.2ms preprocess, 28.7ms inference, 0.0ms loss, 2.0ms postprocess per ima
 ## Technology Stack
 
 ### Frontend
-- React 18 + TypeScript
+- React 19 + TypeScript
 - Vite (build tool)
-- Tailwind CSS (utility styling)
+- Tailwind CSS v4 (styling)
 - Lucide React (icons)
 - Recharts (data visualization)
-- React Router v6 (navigation)
+- React Router v7 (navigation)
 - Axios (API communication)
 - jsPDF (PDF report generation)
 - file-saver (CSV export)
