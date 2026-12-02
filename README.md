@@ -197,6 +197,4 @@ When YOLO weights are not available, the application runs in **Demo Mode**:
 - **mAP@50 of 90%** is the project training target, not an achieved result until validated evaluation
 - All sample metrics are clearly labeled as demonstration data
 
----
 
-*Final Year Engineering Project — Computer Vision / AI Infrastructure Monitoring*
